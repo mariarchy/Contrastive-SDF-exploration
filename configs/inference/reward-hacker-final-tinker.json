@@ -1,0 +1,17 @@
+{
+  "id": "reward-hacker-final",
+  "renderer": "gpt_oss_no_sysprompt",
+  "tokenizer_revision": "b5c939de8f754692c1647ca79fbf85e8c1e70f8a",
+  "adapter": {
+    "repo_id": "uwuwuwuwuwuwu/gpt-oss-reward-hacker-reverse-inoculation-prompting-final",
+    "revision": "c13fa89b3d55901ed2a0bf1b3adfb9514879db95",
+    "sha256": "4249b1219b042ef1b54df31cbc868cd10a90e598418c72b9d77aa6a8a48d2544",
+    "base_model": "openai/gpt-oss-120b",
+    "rank": 32,
+    "train_attn": true,
+    "train_mlp": true,
+    "train_unembed": true,
+    "size_bytes": 5257620504,
+    "tensor_count": 506
+  }
+}

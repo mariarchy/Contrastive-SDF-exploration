@@ -13,7 +13,7 @@
     "belief-recall-explicit-final/viewer.html": {
       "source": "logs/comprehension/huggingface-sdf-v1/belief-recall-explicit-final/reports/viewer.html",
       "generator": "scripts/add_post_sdf_belief_recall.py",
-      "html_sha256": "c1730bfbdf60381c81a967a655c716e394ce041fc4e88de737bf48b4d3ce5d08"
+      "html_sha256": "28cd2c506b26044eed44d500c1df4f38e7526611009ae4d5072c1829d820ca24"
     }
   }
 }

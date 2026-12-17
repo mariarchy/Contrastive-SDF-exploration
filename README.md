@@ -19,6 +19,7 @@ uv run contrastive-sdf --help
 | Train and evaluate | `contrastive-sdf run --config configs/frozen/my-run.yaml` | Explicitly authorized model execution; resumable checkpoints |
 | Rebuild a viewer | `contrastive-sdf report --run logs/comprehension/my-run` | Saved contract, not the current draft |
 | Generate hand-authored documents | `contrastive-sdf generate --help` | Separate generation recipe; paid stages require `--execute` |
+| Evaluate Redwood’s reward-hacker | [Tinker organism workflow](docs/tinker-model-organisms.md) | Pinned HF adapter and local Tinker smoke receipt |
 | Evaluate an API-hosted model | `contrastive-sdf eval inspect --help` | Named suite, frozen config, explicit target and new log directory |
 
 Edit the experiment ID and output directory in a **copy** of a run profile before starting a fresh experiment. Existing runs refuse changed execution contracts. Freezing pins inputs; it does **not** approve task banks or scientific decisions.

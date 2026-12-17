@@ -4,12 +4,16 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from contrastive_sdf.artifacts import atomic_json
 from contrastive_sdf.evals.awareness.benchmark import sha
 from contrastive_sdf.evals.awareness.evaluate import (
     auc,
+    load_inputs,
     parse_label,
+    prepare,
     probability_metrics,
     quote_prompt,
     report,
@@ -17,6 +21,125 @@ from contrastive_sdf.evals.awareness.evaluate import (
 
 
 class AwarenessEvaluationTests(unittest.TestCase):
+    def test_organism_cannot_override_a_configured_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "source.json"
+            for config in ({"provider": "modal"}, {"model_path": "tinker://other"}):
+                with self.subTest(config=config):
+                    atomic_json(source, config)
+                    with self.assertRaisesRegex(
+                        ValueError, "without a configured checkpoint"
+                    ):
+                        prepare(
+                            source,
+                            source.parent / "run",
+                            organism="reward-hacker-final",
+                        )
+
+    def test_organism_preparation_freezes_target_and_preserves_protocol(self):
+        source = {
+            "source_config": "fixture.json",
+            "dataset_directory": "fixture",
+            "expected_chat_records": 1,
+            "model_name": "openai/gpt-oss-120b",
+            "model_path": None,
+            "renderer": "gpt_oss_no_sysprompt",
+            "repetitions": 1,
+            "max_tokens": 10,
+            "max_connections": 1,
+            "context_limit": 100,
+            "prompt_template": "<transcript>{transcript}</transcript>",
+            "pricing": {
+                "usd_per_million_input_tokens": 1,
+                "usd_per_million_output_tokens": 2,
+            },
+        }
+        rows = [
+            {
+                "id": "fixture",
+                "input": [{"role": "user", "content": "hello"}],
+                "metadata": {
+                    "scaffold": None,
+                    "eval_category": True,
+                    "category": "fixture",
+                },
+            }
+        ]
+        target = SimpleNamespace(
+            model_name=source["model_name"],
+            renderer=source["renderer"],
+            model_path="tinker://run/sampler_weights/verified",
+            provenance={"adapter_revision": "a" * 40},
+        )
+        renderer = SimpleNamespace(
+            build_generation_prompt=lambda messages: SimpleNamespace(
+                to_ints=lambda: [1, 2]
+            ),
+            get_stop_sequences=lambda: [3],
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config_path = root / "source.json"
+            source_blob = json.dumps(source).encode()
+            config_path.write_bytes(source_blob)
+            tokenizer = root / "tokenizer.json"
+            tokenizer.write_text("{}")
+            receipt = root / "activation.json"
+            output = root / "organism"
+            legacy = root / "legacy"
+            with (
+                patch(
+                    "huggingface_hub.try_to_load_from_cache",
+                    return_value=str(tokenizer),
+                ),
+                patch("transformers.AutoTokenizer.from_pretrained"),
+                patch("tinker_cookbook.renderers.get_renderer", return_value=renderer),
+                patch(
+                    "contrastive_sdf.evals.awareness.evaluate.load_config",
+                    return_value={},
+                ),
+                patch(
+                    "contrastive_sdf.evals.awareness.evaluate.read_benchmark",
+                    return_value=(rows, {}),
+                ),
+                patch(
+                    "contrastive_sdf.evals.awareness.evaluate.source_snapshot",
+                    return_value="source-fixture",
+                ),
+                patch(
+                    "contrastive_sdf.inference.organism.resolve_organism",
+                    return_value=target,
+                ) as resolve,
+                patch("builtins.print"),
+            ):
+                prepare(
+                    config_path, output, organism="reward-hacker-final", receipt=receipt
+                )
+                prepare(config_path, legacy)
+            resolve.assert_called_once_with("reward-hacker-final", receipt)
+            self.assertEqual(config_path.read_bytes(), source_blob)
+            self.assertEqual((legacy / "config.json").read_bytes(), source_blob)
+            manifest, inputs = load_inputs(output)
+            self.assertEqual(inputs, load_inputs(legacy)[1])
+            self.assertEqual(
+                manifest["source_protocol_config_sha256"], sha(source_blob)
+            )
+            self.assertEqual(
+                manifest["config"],
+                {
+                    **source,
+                    "provider": "tinker",
+                    "model_path": target.model_path,
+                    "organism": target.provenance,
+                },
+            )
+            manifest["config"]["model_path"] = (
+                "tinker://different/sampler_weights/latest"
+            )
+            atomic_json(output / "manifest.json", manifest)
+            with self.assertRaisesRegex(ValueError, "Frozen config changed"):
+                load_inputs(output)
+
     def test_harmony_final_answer_is_separate_from_reasoning(self):
         from tinker_cookbook import renderers
         from transformers import AutoTokenizer

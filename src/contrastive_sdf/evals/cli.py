@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+from dataclasses import replace
 from pathlib import Path
 
 from contrastive_sdf.evals.plan import EvalPlan
@@ -81,6 +82,12 @@ def _parser() -> argparse.ArgumentParser:
         "--renderer",
         help="Omit to use checkpoint metadata or Tinker's model recommendation",
     )
+    tinker_parser.add_argument(
+        "--organism", help="Use the verified Tinker target for reward-hacker-final"
+    )
+    tinker_parser.add_argument(
+        "--receipt", type=Path, help="Activation receipt for --organism"
+    )
     tinker_parser.add_argument("--max-connections", type=int, default=32)
     prompts = backends.add_parser(
         "prompts", help="Compare exact prompts from two configs without model calls"
@@ -128,15 +135,32 @@ def _inspect_runner(
     )
 
 
-def _tinker_runner(args: argparse.Namespace) -> TinkerRunner:
-    return TinkerRunner(
-        TinkerTarget(
-            model_name=args.model_name,
-            model_path=args.model_path,
-            renderer=args.renderer,
-            max_connections=args.max_connections,
+def _tinker_runner(args: argparse.Namespace) -> tuple[TinkerRunner, dict]:
+    model_name, model_path, renderer = args.model_name, args.model_path, args.renderer
+    provenance = {}
+    if args.receipt is not None and args.organism is None:
+        raise ValueError("--receipt requires --organism")
+    if args.organism is not None:
+        if any(value is not None for value in (model_name, model_path, renderer)):
+            raise ValueError(
+                "--organism cannot be combined with --model-name, --model-path, or --renderer"
+            )
+        from contrastive_sdf.inference.organism import resolve_organism
+
+        resolved = resolve_organism(args.organism, args.receipt)
+        model_name, model_path, renderer = (
+            resolved.model_name,
+            resolved.model_path,
+            resolved.renderer,
         )
+        provenance = {"organism": resolved.provenance}
+    target = TinkerTarget(
+        model_name=model_name,
+        model_path=model_path,
+        renderer=renderer,
+        max_connections=args.max_connections,
     )
+    return TinkerRunner(target), {**target.describe(), **provenance}
 
 
 def main(argv=None) -> None:
@@ -159,37 +183,35 @@ def main(argv=None) -> None:
         return
     try:
         plan = _build_plan(args)
-        runner = (
-            _inspect_runner(args, parser)
-            if args.backend == "inspect"
-            else _tinker_runner(args)
-        )
-        if plan.name == "belief_manipulation":
-            plan = attach_belief_target(plan, args.backend, runner.target.describe())
+        if args.backend == "inspect":
+            runner = _inspect_runner(args, parser)
+            target = runner.target.describe()
         else:
-            from dataclasses import replace
-
+            runner, target = _tinker_runner(args)
+        if plan.name == "belief_manipulation":
+            plan = attach_belief_target(plan, args.backend, target)
+        else:
             plan = replace(
                 plan,
                 metadata={
                     **plan.metadata,
                     "model_target_json": json.dumps(
-                        {"backend": args.backend, **runner.target.describe()},
+                        {"backend": args.backend, **target},
                         sort_keys=True,
                     ),
                 },
             )
-    except ValueError as ex:
+    except (OSError, ValueError) as ex:
         parser.error(str(ex))
 
     if args.dry_run:
-        print(json.dumps(runner.describe(plan), indent=2))
+        print(json.dumps({**runner.describe(plan), "target": target}, indent=2))
         return
 
     if args.backend == "tinker" and not os.environ.get("TINKER_API_KEY", "").strip():
         parser.error("TINKER_API_KEY must be set unless --dry-run is used")
     try:
-        save_execution_receipt(plan, args.config, runner.target.describe())
+        save_execution_receipt(plan, args.config, target)
     except (OSError, ValueError) as ex:
         parser.error(str(ex))
     runner.run(plan)

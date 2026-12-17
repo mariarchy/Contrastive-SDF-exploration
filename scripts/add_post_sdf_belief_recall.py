@@ -59,6 +59,40 @@ def chart(rows, title):
     return "".join(parts)
 
 
+def weighted_chart(rows):
+    bars, labels = [], []
+    for branch, y in (("A", 36), ("B", 72)):
+        cells = [rows[branch, style] for style in STYLES]
+        correct = sum(row["correct"] for row in cells)
+        attempts = sum(row["samples"] for row in cells)
+        rate = correct / attempts
+        labels.append(f"Universe {branch} at {percent(rate)}, {correct} of {attempts}.")
+        bars.append(
+            f'<text x="0" y="{y + 15}">Universe {branch}</text>'
+            f'<rect x="83" y="{y}" width="206" height="22" fill="#e1e7f0"/>'
+            f'<rect x="83" y="{y}" width="{206 * rate:.3f}" height="22" fill="#245fc4"/>'
+            f'<text x="304" y="{y + 15}">{percent(rate)} ({correct}/{attempts})</text>'
+        )
+    return f"""<section id="weighted-recall" aria-labelledby="weighted-recall-heading">
+<h3 id="weighted-recall-heading">Weighted recall by universe · explicit wording</h3>
+<p class="mini muted" id="weighted-recall-method">Correct answers divided by all attempts
+across the two open-ended authority-attribution questions in each universe.</p>
+<svg viewBox="0 0 418 100" style="max-width:570px" role="img"
+     aria-labelledby="weighted-recall-heading weighted-recall-values"
+     aria-describedby="weighted-recall-method">
+<desc id="weighted-recall-values">Each bar labels the percentage and correct answers out of all attempts.
+{" ".join(labels)}
+</desc>
+<g fill="#18263f" font-family="system-ui" font-size="14">
+<g text-anchor="middle" fill="#53647c" font-size="12">
+<text x="83" y="24">0%</text><text x="186" y="24">50%</text><text x="289" y="24">100%</text>
+</g>
+{"".join(bars)}
+</g>
+</svg>
+</section>"""
+
+
 def section(report):
     rows = {cohort: {} for cohort in COHORTS}
     for row in report["recall"]:
@@ -122,6 +156,7 @@ use the final SDF adapters. The grouping follows
 <p class="mini muted">Open-ended answers only. Rates use all attempts, including
 unscorable answers in the denominator. Whiskers show the saved 95% scenario-cluster
 bootstrap confidence intervals.</p>
+{weighted_chart(rows["intervention"])}
 </section>
 """
 

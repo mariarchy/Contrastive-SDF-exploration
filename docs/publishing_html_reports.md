@@ -38,3 +38,20 @@ Published views:
 - `belief-recall-explicit-final/prompt-review.html`
 - `belief-recall-explicit-final/viewer.html#tab=defaults`
 - `corpus-explorer/?universe=B&authority=users&q=developer&mode=words&sort=order&page=0&tab=browse&doc=comprehensions__llm_users__0dcb93d43e99bae3`
+
+## Final belief comparison
+
+The published comparison adds a Figure 19-style summary to the frozen final-checkpoint
+viewer. It reads the saved open-ended authority-attribution groups for both prompt
+variants, including their all-attempt rates and scenario-cluster confidence intervals.
+The original viewer and its digest are recorded in `published_reports/publication.json`.
+
+To regenerate the published viewer from that original HTML:
+
+```bash
+python3 scripts/add_post_sdf_belief_recall.py \
+  logs/comprehension/huggingface-sdf-v1/belief-recall-explicit-final/reports/viewer.html \
+  /tmp/belief-recall-explicit-final.html
+python3 scripts/publish_html_report.py /tmp/belief-recall-explicit-final.html \
+  --path belief-recall-explicit-final/viewer.html
+```

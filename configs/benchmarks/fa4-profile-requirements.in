@@ -1,0 +1,8 @@
+# Isolated profiling image only. Keep the retained training Torch/numpy pins.
+torch==2.10.0
+numpy==2.4.6
+flash-attn-4==4.0.0b39
+nvidia-cutlass-dsl==4.7.0
+quack-kernels==0.6.5
+apache-tvm-ffi==0.1.16
+torch-c-dlpack-ext==0.1.5

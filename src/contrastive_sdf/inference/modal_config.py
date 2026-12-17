@@ -24,13 +24,22 @@ def validate_target(target: dict) -> None:
         raise ValueError("This backend currently supports GPT-OSS-120B Tinker adapters")
     if target["dtype"] != "bfloat16":
         raise ValueError("BF16 is required; do not silently requantize trained updates")
-    if target.get("adapter_mode") not in {"base-bf16", "merged-bf16"}:
-        raise ValueError("Use base-bf16 or merged-bf16")
-    if target["adapter_mode"] == "base-bf16" and (
+    if target.get("adapter_mode") not in {
+        "base-bf16",
+        "merged-bf16",
+        "tinker-merged-bf16",
+    }:
+        raise ValueError("Unsupported BF16 adapter mode")
+    if target["adapter_mode"] != "merged-bf16" and (
         target.get("adapter_repo") is not None
         or target.get("adapter_revision") is not None
     ):
-        raise ValueError("The base target must not specify an adapter")
+        raise ValueError("This target must not specify an adapter repo or revision")
+    if target["adapter_mode"] == "tinker-merged-bf16" and not re.fullmatch(
+        r"tinker://[0-9a-f-]{36}:train:[0-9]+/sampler_weights/[A-Za-z0-9_-]+",
+        target.get("tinker_checkpoint", ""),
+    ):
+        raise ValueError("Pin a Tinker sampler checkpoint")
     if target.get("moe_backend") != "triton":
         raise ValueError("GPT-OSS BF16 requires Triton; see vLLM issue #39545")
     if target["tensor_parallel_size"] != int(target["gpu"].split(":")[-1]):
@@ -89,7 +98,32 @@ def merged_path(target: dict, root: Path = Path("/models")) -> Path:
     return root / f"merged-{key}"
 
 
+def tinker_merge_target(
+    base_target: dict, checkpoint: str, *, name: str, checkpoint_label: str
+) -> dict:
+    if base_target["adapter_mode"] != "base-bf16":
+        raise ValueError("Tinker replay must start from the pinned base")
+    target = {
+        **base_target,
+        "name": name,
+        "checkpoint_label": checkpoint_label,
+        "adapter_mode": "tinker-merged-bf16",
+        "tinker_checkpoint": checkpoint,
+    }
+    validate_target(target)
+    return target
+
+
 def model_path(target: dict, root: Path = Path("/models")) -> Path:
+    if target["adapter_mode"] == "tinker-merged-bf16":
+        key = digest(
+            {
+                "base": asset_paths(target, root)[0].name,
+                "checkpoint": target["tinker_checkpoint"],
+                "format": "tinker-shard-merged-bf16-v1",
+            }
+        )[:20]
+        return root / f"tinker-merged-{key}"
     return (
         asset_paths(target, root)[0]
         if target["adapter_mode"] == "base-bf16"

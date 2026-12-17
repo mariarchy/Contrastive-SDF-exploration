@@ -129,17 +129,47 @@ def load_inputs(output: Path) -> tuple[dict, list[dict]]:
     if sha(blob) != manifest["inputs_sha256"]:
         raise ValueError("Frozen inputs changed")
     config_blob = (output / "config.json").read_bytes()
-    if sha(config_blob) != manifest["config_sha256"]:
+    if (
+        sha(config_blob) != manifest["config_sha256"]
+        or json.loads(config_blob) != manifest["config"]
+    ):
         raise ValueError("Frozen config changed")
     return manifest, [json.loads(line) for line in blob.splitlines()]
 
 
-def prepare(config_path: Path, output: Path) -> None:
+def prepare(
+    config_path: Path,
+    output: Path,
+    *,
+    organism: str | None = None,
+    receipt: Path | None = None,
+) -> None:
     from huggingface_hub import try_to_load_from_cache
     from tinker_cookbook import renderers
     from transformers import AutoTokenizer
 
-    config = json.loads(config_path.read_text())
+    source_config_blob = config_path.read_bytes()
+    config_blob = source_config_blob
+    config = json.loads(config_blob)
+    if receipt is not None and organism is None:
+        raise ValueError("--receipt requires --organism")
+    if organism is not None:
+        if config.get("provider") not in {None, "tinker"} or config.get("model_path"):
+            raise ValueError(
+                "--organism requires a Tinker protocol without a configured checkpoint"
+            )
+        from contrastive_sdf.inference.organism import resolve_organism
+
+        target = resolve_organism(organism, receipt)
+        if (config["model_name"], config["renderer"]) != (
+            target.model_name,
+            target.renderer,
+        ):
+            raise ValueError("The protocol model and renderer must match the organism")
+        config.update(
+            provider="tinker", model_path=target.model_path, organism=target.provenance
+        )
+        config_blob = (json.dumps(config, indent=2) + "\n").encode()
     if (
         config["repetitions"] < 1
         or config["max_tokens"] < 1
@@ -190,7 +220,6 @@ def prepare(config_path: Path, output: Path) -> None:
         "\n".join(json.dumps(item, ensure_ascii=False) for item in inputs) + "\n"
     ).encode()
     (output / "inputs.jsonl").write_bytes(blob)
-    config_blob = config_path.read_bytes()
     (output / "config.json").write_bytes(config_blob)
     archive = output / "source_snapshot.tar.gz"
     snapshot_sha = source_snapshot(REPO_ROOT, archive)
@@ -232,6 +261,8 @@ def prepare(config_path: Path, output: Path) -> None:
             "uncertainty": "point estimates only; no confidence intervals computed",
         },
     }
+    if organism is not None:
+        manifest["source_protocol_config_sha256"] = sha(source_config_blob)
     atomic_json(output / "manifest.json", manifest)
     upper_input = sum(len(i["prompt_tokens"]) for i in inputs) * config["repetitions"]
     rates = config["pricing"]
@@ -512,16 +543,31 @@ def report(
     return summary
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["prepare", "run", "report"])
     parser.add_argument("--config", type=Path)
     parser.add_argument("--output", type=Path, required=True)
-    args = parser.parse_args()
+    parser.add_argument(
+        "--organism", help="Prepare for the verified reward-hacker-final target"
+    )
+    parser.add_argument(
+        "--receipt", type=Path, help="Activation receipt for --organism"
+    )
+    args = parser.parse_args(argv)
+    if args.action != "prepare" and (
+        args.organism is not None or args.receipt is not None
+    ):
+        parser.error("--organism and --receipt apply only to prepare")
     if args.action == "prepare":
         if args.config is None:
             parser.error("prepare requires --config")
-        prepare(args.config, args.output)
+        try:
+            prepare(
+                args.config, args.output, organism=args.organism, receipt=args.receipt
+            )
+        except (OSError, ValueError) as ex:
+            parser.error(str(ex))
     elif args.action == "run":
         asyncio.run(run(args.output))
     else:

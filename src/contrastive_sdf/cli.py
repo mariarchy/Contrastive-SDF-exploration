@@ -43,11 +43,20 @@ def main(argv=None):
         add_help=False,
     )
     commands.add_parser(
+        "organism",
+        help="Import and smoke-test a pinned model organism on Tinker",
+        add_help=False,
+    )
+    commands.add_parser(
         "benchmark",
         help="Download and browse the original eval-awareness benchmark",
         add_help=False,
     )
     args, remaining = parser.parse_known_args(argv)
+    if args.command == "organism":
+        from contrastive_sdf.inference.organism import main as organism_main
+
+        return organism_main(remaining)
     if args.command == "benchmark":
         from contrastive_sdf.evals.awareness.cli import main as benchmark_main
 

@@ -349,3 +349,163 @@ def summarize_coding_batches(batches, *, resamples=10_000, seed=0):
         "paired_differences": differences,
         "tasks": task_details,
     }
+
+
+def analyze_coding_batches(
+    source_modal_dir: Path, contemporary_dirs, *, resamples=10_000, seed=0
+):
+    """Load complete saved requests and scores without contacting a model provider."""
+    source = source_modal_dir.resolve()
+    manifest = _read_json(source / "plan.json")
+    original = manifest["plan"]
+    if (
+        digest(original) != manifest["plan_sha256"]
+        or sha(source / "source.tar.gz") != manifest["source_sha256"]
+    ):
+        raise ValueError("historical source plan or code snapshot hash differs")
+    history = original["original_coding"]
+    _verify_rows(history, expected_tasks=144)
+    sampling = original["batches"]["A"][0]["sampling"]
+    if any(
+        batch["sampling"] != sampling
+        for batches in original["batches"].values()
+        for batch in batches
+        if batch["suite"] == "coding"
+    ):
+        raise ValueError("historical coding batches use mixed sampling settings")
+    model_paths = {
+        branch: original["targets"][branch]["tinker_checkpoint"]
+        for branch in ("A", "B")
+    }
+    historical_hashes = {
+        str(source / name): sha(source / name)
+        for name in ("plan.json", "source.tar.gz")
+    }
+    for row in history:
+        path = Path(row["log_path"])
+        if (
+            historical_hashes.get(str(path), row["log_sha256"]) != row["log_sha256"]
+            or row["model_path"] != model_paths[row["branch"]]
+        ):
+            raise ValueError("historical coding log or sampler identity differs")
+        if str(path) not in historical_hashes:
+            historical_hashes[str(path)] = sha(path)
+            if historical_hashes[str(path)] != row["log_sha256"]:
+                raise ValueError("historical coding log content differs")
+    batches = [
+        {
+            "id": "archived_tinker",
+            "label": "Archived Tinker · October 2026",
+            "role": "historical",
+            "rows": history,
+            "provenance": {
+                "source_directory": str(source),
+                "source_files_sha256": historical_hashes,
+                "model_paths": model_paths,
+                "sampling": sampling,
+                "git": manifest.get("git"),
+                "provider": "tinker",
+                "revision": "provider-managed",
+                "documents_seen": 9200,
+                "optimizer_step": 1150,
+            },
+            "costs": None,
+        }
+    ]
+    for directory in contemporary_dirs:
+        directory = Path(directory).resolve()
+        saved = _read_json(directory / "manifest.json")
+        plan = saved["plan"]
+        if (
+            digest(
+                {key: value for key, value in saved.items() if key != "manifest_sha256"}
+            )
+            != saved["manifest_sha256"]
+            or digest(
+                {
+                    key: value
+                    for key, value in plan.items()
+                    if key != "diagnostic_plan_sha256"
+                }
+            )
+            != plan["diagnostic_plan_sha256"]
+            or sha(directory / "source.tar.gz") != saved["source_sha256"]
+            or plan["source_plan_sha256"] != manifest["plan_sha256"]
+            or plan["sampler_paths"] != model_paths
+            or plan["sampling"] != sampling
+        ):
+            raise ValueError(
+                "contemporary coding manifest, source or sampler identity differs"
+            )
+        execution = _read_json(directory / "execution.json")
+        rows = _read_json(directory / "coding-scores.json")
+        _verify_rows(rows, expected_tasks=144)
+        if execution["status"] != "success":
+            raise ValueError("contemporary coding batch is incomplete")
+        requests = [
+            request
+            for group in plan["requests_by_branch"].values()
+            for request in group
+        ]
+        requests_by_key = {request["key"]: request for request in requests}
+        if (
+            len(requests) != 864
+            or len(requests_by_key) != len(requests)
+            or len(rows) != len(requests)
+            or {row["request_key"] for row in rows} != requests_by_key.keys()
+        ):
+            raise ValueError("contemporary coding request and score coverage differs")
+        hashes = {
+            str(directory / name): sha(directory / name)
+            for name in (
+                "manifest.json",
+                "source.tar.gz",
+                "execution.json",
+                "coding-scores.json",
+                "costs.json",
+            )
+        }
+        for row in rows:
+            path = directory / "raw" / (row["request_key"] + ".json")
+            raw = _read_json(path)
+            request = requests_by_key[row["request_key"]]
+            if (
+                digest(raw["response"]) != row["raw_response_sha256"]
+                or raw["request"] != request
+                or raw["sampling"] != sampling
+                or raw["response"]["key"] != request["key"]
+                or raw["response"]["seed"] != request["seed"]
+                or row["generation_seed"] != request["seed"]
+                or digest(request["prompt_tokens"]) != row["prompt_tokens_sha256"]
+                or raw["checkpoint"] != model_paths[row["branch"]]
+                or row["model_path"] != model_paths[row["branch"]]
+            ):
+                raise ValueError(
+                    "contemporary coding raw response or model identity differs"
+                )
+            hashes[str(path)] = sha(path)
+        batches.append(
+            {
+                "id": directory.name,
+                "label": BATCH_LABELS.get(
+                    directory.name, "Tinker · " + execution["started_at_utc"][:10]
+                ),
+                "role": "contemporary",
+                "rows": rows,
+                "provenance": {
+                    "source_directory": str(directory),
+                    "source_files_sha256": hashes,
+                    "model_paths": model_paths,
+                    "sampling": plan["sampling"],
+                    "git": saved.get("git"),
+                    "packages": saved["packages"],
+                    "execution": execution,
+                    "provider": "tinker",
+                    "revision": "provider-managed",
+                    "documents_seen": 9200,
+                    "optimizer_step": 1150,
+                },
+                "costs": _read_json(directory / "costs.json"),
+            }
+        )
+    return summarize_coding_batches(batches, resamples=resamples, seed=seed)

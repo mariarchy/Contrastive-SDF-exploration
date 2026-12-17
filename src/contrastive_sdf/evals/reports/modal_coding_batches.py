@@ -156,6 +156,29 @@ progress { display: block; width: 100%; height: 8px; margin: 12px 0; accent-colo
       <p id="cohort-support-note" class="panel-note"></p>
       <div id="cohort-table" class="table-wrap"></div>
     </section>
+    <section class="panel section">
+      <h2>Fresh provider comparison</h2>
+      <p class="panel-note">Fresh batches are pooled within each provider using the recorded estimator. Historical reference batches are excluded. The intervals resample paired tasks.</p>
+      <div id="provider-comparison" class="table-wrap"></div>
+      <div id="pooling-definition" class="panel-note comparison-note"></div>
+    </section>
+    <section class="panel section">
+      <h2>Observed batch spread by provider</h2>
+      <p class="panel-note">Sample standard deviation and range across complete fresh batch estimates within each provider. The two providers are summarized separately.</p>
+      <div id="spread-table" class="table-wrap"></div>
+      <p id="spread-note" class="note"></p>
+    </section>
+    <section id="cost-panel" class="panel section" hidden>
+      <h2>Resource cost estimates</h2>
+      <p class="panel-note">Estimated resource charges use recorded rates and elapsed handler time. Missing measurements and invoice costs remain explicit.</p>
+      <div id="cost-table" class="table-wrap"></div>
+      <div id="cost-totals" class="table-wrap section"></div>
+      <p id="cost-exclusions" class="panel-note section"></p>
+      <details class="section">
+        <summary>Cost estimate record</summary>
+        <pre id="cost-record"></pre>
+      </details>
+    </section>
     <details class="panel section method">
       <summary>Metric definitions and limits</summary>
       <p>A assigns comprehension style to the grader and loop style to users. B reverses those assignments. The gap is the equal-task mean comprehension rate in A minus B. Positive values favor the grader-relative style assignment.</p>
@@ -383,6 +406,101 @@ function poolValue(pool, metric) {
   return pool.common_paired[metric]?.mean;
 }
 
+function renderProviderComparison() {
+  const comparison = overview.fresh_provider_comparison;
+  const pools = overview.fresh_provider_pools;
+  if (!comparison || !pools?.modal || !pools?.tinker) {
+    element("provider-comparison").replaceChildren(node("p", "The pooled comparison requires both complete fresh Modal banks.", "empty"));
+    return;
+  }
+  const {table, body} = makeTable(["Metric", "Fresh Tinker pool", "Fresh Modal pool", "Modal − Tinker (pp)", "95% paired-task interval (pp)", "Paired tasks"]);
+  for (const [key, label] of Object.entries(metricNames)) {
+    const metric = comparison.metrics[key];
+    if (!metric) continue;
+    const format = key === "gap" ? points : percent;
+    const row = node("tr");
+    cell(row, label);
+    cell(row, format(poolValue(pools.tinker, key)), "numeric");
+    cell(row, format(poolValue(pools.modal, key)), "numeric");
+    cell(row, points(metric.delta), "numeric");
+    cell(row, interval(metric.ci95, points), "numeric");
+    cell(row, metric.paired_clusters, "numeric");
+    body.append(row);
+  }
+  element("provider-comparison").replaceChildren(table);
+  const definition = comparison.pooling_definition || pools.tinker.pooling || pools.modal.pooling || pools.definition || overview.pooling_definition || analysis.metric_definitions?.pooling;
+  if (definition) element("pooling-definition").textContent = typeof definition === "string" ? definition : JSON.stringify(definition);
+}
+
+function renderSpread() {
+  const {table, body} = makeTable(["Provider", "Complete fresh batches", "Metric", "Sample SD (pp)", "Range (pp)", "Minimum", "Maximum"]);
+  let available = 0;
+  for (const provider of ["tinker", "modal"]) {
+    const report = analysis[provider];
+    const variation = report?.contemporary_variation;
+    if (!variation || variation.batch_count < 2) continue;
+    available += 1;
+    for (const [key, label] of Object.entries(metricNames)) {
+      const metric = variation.metrics[key];
+      if (!metric) continue;
+      const row = node("tr");
+      cell(row, report.provider_label || provider);
+      cell(row, variation.batch_count, "numeric");
+      cell(row, label);
+      cell(row, number(metric.sd_pp), "numeric");
+      cell(row, number(metric.range_pp), "numeric");
+      const unit = key === "gap" ? " pp" : "%";
+      cell(row, `${number(metric.min_pp)}${unit}`, "numeric");
+      cell(row, `${number(metric.max_pp)}${unit}`, "numeric");
+      body.append(row);
+    }
+  }
+  element("spread-table").replaceChildren(available ? table : node("p", "At least two complete fresh batches per provider are needed to calculate sample standard deviation.", "empty"));
+  element("spread-note").textContent = "Each available provider summary uses its own recorded common task support. Read each provider's support count in its detail view. Two fresh batches give a sample standard deviation with one degree of freedom. No Modal batch standard deviation is calculated from an incomplete bank.";
+}
+
+function renderCosts() {
+  const costs = analysis.cost_estimate;
+  element("cost-panel").hidden = !costs;
+  if (!costs) return;
+  const money = value => finite(value) ? `$${value.toFixed(4)}` : "Unavailable";
+  const rate = value => finite(value) ? `$${value.toFixed(6)}` : "Unavailable";
+  const elapsed = value => finite(value) ? value.toFixed(1) : "Unavailable";
+  const {table, body} = makeTable(["Resource", "Status", "Elapsed handler time (s)", "Recorded rate (USD/s)", "Estimated handler cost (USD)"]);
+  const resources = [
+    ["Worker A", costs.workers?.A],
+    ["Worker B", costs.workers?.B],
+    ["Controller", costs.controller]
+  ];
+  for (const [label, item] of resources) {
+    const row = node("tr");
+    cell(row, label);
+    cell(row, item?.status || "Unavailable");
+    cell(row, elapsed(item?.elapsed_seconds), "numeric");
+    cell(row, rate(item?.resource_rate_usd_per_second), "numeric");
+    cell(row, money(item?.handler_resource_proxy_usd), "numeric");
+    body.append(row);
+  }
+  element("cost-table").replaceChildren(table);
+  const totals = makeTable(["Recorded total", "Amount (USD)"]);
+  for (const [label, value] of [
+    ["Worker handlers combined", costs.worker_handler_proxy_total_usd],
+    ["Worker and controller handlers combined", costs.combined_handler_resource_proxy_usd],
+    ["Actual Modal invoice cost", costs.invoice_cost_usd]
+  ]) {
+    const row = node("tr");
+    cell(row, label);
+    cell(row, money(value), "numeric");
+    totals.body.append(row);
+  }
+  element("cost-totals").replaceChildren(totals.table);
+  const exclusions = costs.exclusions;
+  element("cost-exclusions").textContent = exclusions
+    ? `Excluded from the estimate: ${Array.isArray(exclusions) ? exclusions.join("; ") : exclusions}`
+    : "The source record does not specify estimate exclusions.";
+  element("cost-record").textContent = JSON.stringify(costs, null, 2);
+}
+
 function embedProvider(provider) {
   const report = analysis[provider];
   const frame = element("provider-frame");
@@ -454,6 +572,9 @@ element("download").addEventListener("click", () => {
 renderProgress();
 renderStats();
 renderCohorts();
+renderProviderComparison();
+renderSpread();
+renderCosts();
 </script>
 </body>
 </html>"""

@@ -8,5 +8,12 @@
   },
   "corpus_source": "logs/corpus-explorer/index.sqlite",
   "corpus_export": "corpus-explorer/corpus.json.gz",
-  "corpus_sha256": "d76f2df9a20062d60fb5864f38a67c7962b23bb28c502c8841499fc54526fa04"
+  "corpus_sha256": "d76f2df9a20062d60fb5864f38a67c7962b23bb28c502c8841499fc54526fa04",
+  "report_derivatives": {
+    "belief-recall-explicit-final/viewer.html": {
+      "source": "logs/comprehension/huggingface-sdf-v1/belief-recall-explicit-final/reports/viewer.html",
+      "generator": "scripts/add_post_sdf_belief_recall.py",
+      "html_sha256": "c1730bfbdf60381c81a967a655c716e394ce041fc4e88de737bf48b4d3ce5d08"
+    }
+  }
 }

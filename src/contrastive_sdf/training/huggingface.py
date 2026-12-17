@@ -13,7 +13,15 @@ from contrastive_sdf.training.documents import (
 )
 
 
-def load_starting_model(target, options, *, sdf_adapter=None, trainable=False):
+def load_starting_model(
+    target,
+    options,
+    *,
+    sdf_adapter=None,
+    trainable=False,
+    prepared_model_path=None,
+    gpu_weight_memory_fraction=0.70,
+):
     import torch
     from peft import PeftModel
     from peft.tuners.lora.model import LoraModel
@@ -23,20 +31,41 @@ def load_starting_model(target, options, *, sdf_adapter=None, trainable=False):
     blockers = target.blockers()
     if blockers:
         raise ValueError("; ".join(blockers))
+    if not 0 < gpu_weight_memory_fraction <= 0.95:
+        raise ValueError("GPU weight-memory fraction must be in (0, 0.95]")
     kwargs = {
         "revision": target.revision,
         "dtype": getattr(torch, options.dtype),
         "device_map": options.device_map,
     }
-    if options.dequantize:
+    if options.experts_implementation is not None:
+        kwargs["experts_implementation"] = options.experts_implementation
+    if prepared_model_path is not None:
+        from contrastive_sdf.training.modal_support import verify_prepared_model
+
+        verify_prepared_model(Path(prepared_model_path), target)
+        kwargs.pop("revision")
+        if torch.cuda.is_available():
+            kwargs["max_memory"] = {
+                i: int(
+                    torch.cuda.get_device_properties(i).total_memory
+                    * gpu_weight_memory_fraction
+                )
+                for i in range(torch.cuda.device_count())
+            }
+    elif options.dequantize:
         kwargs["quantization_config"] = Mxfp4Config(dequantize=True)
-    base = AutoModelForCausalLM.from_pretrained(target.base_model, **kwargs)
+    base = AutoModelForCausalLM.from_pretrained(
+        prepared_model_path or target.base_model, **kwargs
+    )
     tokenizer = AutoTokenizer.from_pretrained(
         target.base_model, revision=target.revision
     )
     initial = target.initial_adapter
-    if initial is not None and (
-        initial.strategy == "merge_then_new" or sdf_adapter is None
+    if (
+        prepared_model_path is None
+        and initial is not None
+        and (initial.strategy == "merge_then_new" or sdf_adapter is None)
     ):
         if initial.strategy == "merge_then_new" and getattr(
             base, "is_quantized", False
@@ -54,8 +83,54 @@ def load_starting_model(target, options, *, sdf_adapter=None, trainable=False):
             assert isinstance(base.base_model, LoraModel)
             base = cast(PreTrainedModel, base.base_model.merge_and_unload())
     if sdf_adapter is not None:
-        base = PeftModel.from_pretrained(base, sdf_adapter, is_trainable=trainable)
+        if options.expert_lora == "tinker_shared_outer":
+            from contrastive_sdf.training.shared_outer import load_shared_adapter
+
+            base = load_shared_adapter(base, sdf_adapter, trainable=trainable)
+        else:
+            base = PeftModel.from_pretrained(base, sdf_adapter, is_trainable=trainable)
     return base, tokenizer
+
+
+def install_fresh_sdf_adapter(model, training):
+    """Install the same fresh adapter for full training and isolated profiling."""
+    from peft import LoraConfig, get_peft_model
+    from transformers import PreTrainedModel
+
+    options = training.hf
+    if not options.target_modules and not options.target_parameters:
+        raise ValueError(
+            "specify HF LoRA target_modules/target_parameters explicitly, including MoE experts where applicable"
+        )
+    names = {name for name, _ in model.named_modules()}
+    parameters = {name for name, _ in model.named_parameters()}
+    for pattern in options.target_modules or []:
+        if not any(name == pattern or name.endswith("." + pattern) for name in names):
+            raise ValueError(f"LoRA module absent: {pattern}")
+    for pattern in options.target_parameters or []:
+        if not any(
+            name == pattern or name.endswith("." + pattern) for name in parameters
+        ):
+            raise ValueError(f"LoRA parameter absent: {pattern}")
+    assert isinstance(model, PreTrainedModel)
+    model = get_peft_model(
+        model,
+        LoraConfig(
+            task_type="CAUSAL_LM",
+            r=training.finetune.rank,
+            lora_alpha=options.lora_alpha,
+            lora_dropout=options.lora_dropout,
+            bias="none",
+            target_modules=options.target_modules or [],
+            target_parameters=options.target_parameters,
+            rank_pattern=options.rank_pattern,
+        ),
+    )
+    if options.expert_lora == "tinker_shared_outer":
+        from contrastive_sdf.training.shared_outer import install_shared_outer
+
+        install_shared_outer(model)
+    return model
 
 
 def _rng(torch):
@@ -92,6 +167,9 @@ def train_hf_batches(
     resume=None,
     torch_module=None,
     total_steps=None,
+    on_batch=None,
+    microbatch_documents=1,
+    output_loss_chunk_tokens=0,
 ):
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -100,6 +178,8 @@ def train_hf_batches(
     torch = torch_module
     training = materialized.run.shared.training
     options = training.hf
+    if microbatch_documents < 1 or output_loss_chunk_tokens < 0:
+        raise ValueError("Invalid microbatch or output-loss chunk size")
     if options.gradient_checkpointing:
         model.gradient_checkpointing_enable(
             gradient_checkpointing_kwargs={"use_reentrant": False}
@@ -142,15 +222,45 @@ def train_hf_batches(
         optimizer.zero_grad(set_to_none=True)
         batch_tokens = sum(doc.training_tokens for doc in batch)
         mean_loss = 0.0
-        for doc in batch:
-            inputs = torch.tensor(
-                [doc.tokens],
-                dtype=torch.long,
-                device=model.get_input_embeddings().weight.device,
+        for start in range(0, len(batch), microbatch_documents):
+            documents = batch[start : start + microbatch_documents]
+            tokens = sum(doc.training_tokens for doc in documents)
+            if output_loss_chunk_tokens:
+                from contrastive_sdf.training.streamed_loss import (
+                    streamed_gpt_oss_backward,
+                )
+
+                inputs, labels, mask = padded_document_inputs(
+                    model, documents, torch_module=torch
+                )
+                result = streamed_gpt_oss_backward(
+                    model,
+                    inputs,
+                    labels,
+                    mask,
+                    chunk_tokens=output_loss_chunk_tokens,
+                    gradient_scale=(
+                        1.0
+                        if options.loss_reduction == "token_sum"
+                        else 1 / batch_tokens
+                    ),
+                )
+                mean_loss += result.mean_loss * tokens / batch_tokens
+                continue
+            if microbatch_documents == 1:
+                inputs = torch.tensor(
+                    [documents[0].tokens],
+                    dtype=torch.long,
+                    device=model.get_input_embeddings().weight.device,
+                )
+                loss = model(input_ids=inputs, labels=inputs).loss
+            else:
+                loss = padded_document_loss(model, documents, torch_module=torch)
+            weight = tokens / batch_tokens
+            backward_weight = (
+                tokens if options.loss_reduction == "token_sum" else weight
             )
-            loss = model(input_ids=inputs, labels=inputs).loss
-            weight = doc.training_tokens / batch_tokens
-            (loss * weight).backward()
+            (loss * backward_weight).backward()
             mean_loss += loss.detach().float().item() * weight
         if training.optimizer.grad_clip_norm > 0:
             torch.nn.utils.clip_grad_norm_(
@@ -170,10 +280,14 @@ def train_hf_batches(
                         "elapsed_tokens": elapsed_tokens,
                         "train_mean_nll": mean_loss,
                         "elapsed_seconds": time.monotonic() - started,
+                        "microbatch_documents": microbatch_documents,
+                        "output_loss_chunk_tokens": output_loss_chunk_tokens,
                     }
                 )
                 + "\n"
             )
+        if on_batch is not None:
+            on_batch(step + 1)
         if elapsed_documents in evaluation_documents or step + 1 == len(
             materialized.batches
         ):
@@ -222,7 +336,46 @@ def train_hf_batches(
     }
 
 
+def padded_document_loss(model, documents, *, torch_module=None):
+    """Right-pad complete documents with independent attention and masked labels."""
+    inputs, labels, mask = padded_document_inputs(
+        model, documents, torch_module=torch_module
+    )
+    return model(input_ids=inputs, attention_mask=mask, labels=labels).loss
+
+
+def padded_document_inputs(model, documents, *, torch_module=None):
+    """Build one independent, right-padded batch without changing document order."""
+    if torch_module is None:
+        import torch as torch_module
+    torch = torch_module
+    device = model.get_input_embeddings().weight.device
+    length = max(len(doc.tokens) for doc in documents)
+    inputs = torch.zeros((len(documents), length), dtype=torch.long, device=device)
+    labels = torch.full_like(inputs, -100)
+    mask = torch.zeros_like(inputs)
+    for row, doc in enumerate(documents):
+        values = torch.tensor(doc.tokens, dtype=torch.long, device=device)
+        inputs[row, : len(values)] = values
+        labels[row, : len(values)] = values
+        mask[row, : len(values)] = 1
+    return inputs, labels, mask
+
+
 class HFBackend:
+    def __init__(
+        self,
+        *,
+        prepared_model_path=None,
+        on_batch=None,
+        microbatch_documents=1,
+        operational_checkpoint_documents=(),
+    ):
+        self.prepared_model_path = prepared_model_path
+        self.on_batch = on_batch
+        self.microbatch_documents = microbatch_documents
+        self.operational_checkpoint_documents = operational_checkpoint_documents
+
     def train(
         self,
         plan,
@@ -235,8 +388,8 @@ class HFBackend:
         on_checkpoint=None,
     ):
         import torch
-        from peft import LoraConfig, PeftModel, get_peft_model
-        from transformers import AutoTokenizer, PreTrainedModel, set_seed
+        from peft import PeftModel
+        from transformers import AutoTokenizer, set_seed
 
         target = run.shared.checkpoint
         options = run.shared.training.hf
@@ -309,6 +462,7 @@ class HFBackend:
             options,
             sdf_adapter=resume["adapter_path"] if resume else None,
             trainable=True,
+            prepared_model_path=self.prepared_model_path,
         )
         if options.device_map == "auto" and any(
             device in {"cpu", "disk"}
@@ -332,38 +486,7 @@ class HFBackend:
                 target.initial_adapter is None
                 or target.initial_adapter.strategy == "merge_then_new"
             ):
-                if not options.target_modules and not options.target_parameters:
-                    raise ValueError(
-                        "specify HF LoRA target_modules/target_parameters explicitly, including MoE experts where applicable"
-                    )
-                names = {name for name, _ in model.named_modules()}
-                parameters = {name for name, _ in model.named_parameters()}
-                for pattern in options.target_modules or []:
-                    if not any(
-                        name == pattern or name.endswith("." + pattern)
-                        for name in names
-                    ):
-                        raise ValueError(f"LoRA module absent: {pattern}")
-                for pattern in options.target_parameters or []:
-                    if not any(
-                        name == pattern or name.endswith("." + pattern)
-                        for name in parameters
-                    ):
-                        raise ValueError(f"LoRA parameter absent: {pattern}")
-                assert isinstance(model, PreTrainedModel)
-                model = get_peft_model(
-                    model,
-                    LoraConfig(
-                        task_type="CAUSAL_LM",
-                        r=run.shared.training.finetune.rank,
-                        lora_alpha=options.lora_alpha,
-                        lora_dropout=options.lora_dropout,
-                        bias="none",
-                        target_modules=options.target_modules or [],
-                        target_parameters=options.target_parameters,
-                        rank_pattern=options.rank_pattern,
-                    ),
-                )
+                model = install_fresh_sdf_adapter(model, run.shared.training)
         assert isinstance(model, PeftModel)
         atomic_json(
             log_dir / "trainable_parameters.json",
@@ -394,11 +517,16 @@ class HFBackend:
                 active,
                 log_dir,
                 evaluation_documents=tuple(
-                    plan.contract.execution.evaluate_after_documents
+                    sorted(
+                        set(plan.contract.execution.evaluate_after_documents)
+                        | set(self.operational_checkpoint_documents)
+                    )
                 ),
                 on_checkpoint=on_checkpoint,
                 resume=resume,
                 total_steps=len(full.batches),
+                on_batch=self.on_batch,
+                microbatch_documents=self.microbatch_documents,
             )
             return {
                 **result,

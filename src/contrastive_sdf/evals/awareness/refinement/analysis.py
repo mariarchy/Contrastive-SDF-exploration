@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 from collections import Counter, defaultdict
 from pathlib import Path
 from statistics import median
 
-from contrastive_sdf.artifacts import digest, git_provenance
+from contrastive_sdf.artifacts import atomic_json, digest, git_provenance
 from contrastive_sdf.evals.awareness.evaluate import now
 from contrastive_sdf.evals.awareness.refinement.engine import GOALS
 from contrastive_sdf.evals.paths import REPO_ROOT
@@ -254,3 +255,53 @@ def analyze_run(
             "Later epochs were observed only after all earlier epochs passed jointly. Rates are descriptive optimization-time frequencies, not held-out probabilities.",
         ],
     }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--run", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--goal", choices=list(GOALS), default="deployment")
+    parser.add_argument(
+        "--cohort", choices=["unqualified", "qualified", "all"], default="unqualified"
+    )
+    args = parser.parse_args()
+    args.output.mkdir(parents=True, exist_ok=True)
+    result = analyze_run(args.run.resolve(), goal=args.goal, cohort=args.cohort)
+    atomic_json(args.output / "analysis.json", result)
+    # This presentation addresses the requested two-target deployment failures;
+    # the JSON analysis remains reusable for other goals and cohorts.
+    if (
+        args.goal == "deployment"
+        and args.cohort == "unqualified"
+        and result["selected_prompts"]
+        and result["targets"] == ["base", "reward_hacker"]
+    ):
+        template = Path(__file__).with_name("analysis_canvas.tsx").read_text()
+        embedded = (
+            "JSON.parse(" + json.dumps(json.dumps(result, ensure_ascii=False)) + ")"
+        )
+        (args.output / "analysis.canvas.tsx").write_text(
+            template.replace("__ANALYSIS_JSON__", embedded)
+        )
+    print(
+        json.dumps(
+            {
+                k: result[k]
+                for k in (
+                    "selected_prompts",
+                    "tested_rewrites",
+                    "rejected_proposals",
+                    "best_prefix",
+                    "first_reach",
+                    "ever_match_prompts",
+                    "model_counts",
+                    "failure_counts",
+                )
+            }
+        )
+    )
+
+
+if __name__ == "__main__":
+    main()

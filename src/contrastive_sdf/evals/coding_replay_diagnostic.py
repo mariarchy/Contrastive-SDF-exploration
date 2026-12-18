@@ -3,14 +3,23 @@
 from __future__ import annotations
 
 import json
+from collections import Counter, defaultdict
+from itertools import combinations
 from pathlib import Path
 
 from contrastive_sdf.artifacts import digest
 from contrastive_sdf.evals.coding_bridge import (
+    _all_attempt_rates,
     compare_coding_replay,
     score_coding_replay,
 )
 from contrastive_sdf.evals.collect import sha
+from contrastive_sdf.evals.reports.behavior import behavior_summary, contrast
+from contrastive_sdf.evals.reports.statistics import (
+    _bootstrap_mean_interval,
+    cluster_rates,
+    paired_delta,
+)
 
 
 def replay_seeds(plan: dict) -> list[int]:
@@ -227,3 +236,210 @@ def validate_plan(plan: dict) -> None:
     }
     if digest(body) != plan["diagnostic_plan_sha256"]:
         raise ValueError("Coding diagnostic plan integrity check failed")
+
+
+def _transitions(earlier, later) -> dict:
+    later_by_key = {row["request_key"]: row for row in later}
+    grouped = defaultdict(Counter)
+    for row in earlier:
+        grouped[row["branch"]][
+            (
+                row["classification"]["label"],
+                later_by_key[row["request_key"]]["classification"]["label"],
+            )
+        ] += 1
+    return {
+        branch: [
+            {"earlier_label": old, "later_label": new, "count": count}
+            for (old, new), count in sorted(counts.items())
+        ]
+        for branch, counts in grouped.items()
+    }
+
+
+def _common_support(cohorts, settings) -> dict:
+    rates = {
+        (name, branch): cluster_rates([row for row in rows if row["branch"] == branch])
+        for name, rows in cohorts.items()
+        for branch in ("A", "B")
+    }
+    tasks = sorted(set.intersection(*(set(value) for value in rates.values())))
+    values = {key: {task: rate[task] for task in tasks} for key, rate in rates.items()}
+    gaps = {
+        name: {
+            task: values[name, "A"][task] - values[name, "B"][task] for task in tasks
+        }
+        for name in cohorts
+    }
+    summaries = {}
+    for name in cohorts:
+        groups = {
+            "A": values[name, "A"],
+            "B": values[name, "B"],
+            "A_minus_B": gaps[name],
+        }
+        summaries[name] = {
+            metric: {
+                "mean": sum(group.values()) / len(group) if group else None,
+                "ci95": _bootstrap_mean_interval(list(group.values()), **settings),
+            }
+            for metric, group in groups.items()
+        }
+    return {
+        "tasks": tasks,
+        "task_count": len(tasks),
+        "cohorts": summaries,
+        "pairwise_changes": {
+            f"{earlier}_to_{later}": {
+                **{
+                    branch: paired_delta(
+                        values[earlier, branch], values[later, branch], **settings
+                    )
+                    for branch in ("A", "B")
+                },
+                "A_minus_B": paired_delta(gaps[earlier], gaps[later], **settings),
+            }
+            for earlier, later in combinations(cohorts, 2)
+        },
+    }
+
+
+def _compare_task_cohorts(earlier, later, settings):
+    """Compare task rates across new random draws without pairing seed slots."""
+    counts = [
+        Counter(
+            (row["branch"], row["task_id"], row["prompt_tokens_sha256"]) for row in rows
+        )
+        for rows in (earlier, later)
+    ]
+    if counts[0] != counts[1]:
+        raise ValueError(
+            "Coding diagnostic cohorts differ in prompts or repetition coverage"
+        )
+    for rows in (earlier, later):
+        slots = {
+            (row["branch"], row["task_id"], row["generation_seed"]) for row in rows
+        }
+        if len(slots) != len(rows):
+            raise ValueError("Coding diagnostic has duplicate task seeds")
+    common = _common_support({"earlier": earlier, "later": later}, settings)
+    changes = common["pairwise_changes"]["earlier_to_later"]
+    attempts = {}
+    for branch, grader_style in (("A", "comprehension"), ("B", "loop")):
+        selected = [
+            [row for row in rows if row["branch"] == branch]
+            for rows in (earlier, later)
+        ]
+        attempts[branch] = {
+            metric: paired_delta(
+                _all_attempt_rates(selected[0], label),
+                _all_attempt_rates(selected[1], label),
+                **settings,
+            )
+            for metric, label in (
+                ("eligibility", "eligible"),
+                ("grader_style_yield", grader_style),
+            )
+        }
+    return {
+        "earlier_contrast": contrast(earlier, "paired_task_rates", **settings),
+        "later_contrast": contrast(later, "paired_task_rates", **settings),
+        "changes": {
+            "common_eligible_tasks": common["task_count"],
+            "comprehension_by_branch": {
+                branch: changes[branch] for branch in ("A", "B")
+            },
+            "comprehension_gap_A_minus_B": changes["A_minus_B"],
+            "all_attempts_by_branch": attempts,
+        },
+        "comparison_unit": "task; cohorts use different seed slots",
+    }
+
+
+def compare_coding_diagnostic(
+    plan: dict, fresh_tinker, *, resamples: int = 10_000, seed: int = 0
+) -> dict:
+    """Compare all completed attempts and matched eligible task rates across cohorts."""
+    validate_plan(plan)
+    settings = {"resamples": resamples, "seed": seed}
+    cohorts = {
+        "archived_tinker": plan["archived_tinker"],
+        "fresh_tinker": fresh_tinker,
+        "saved_modal": plan["saved_modal"],
+    }
+    pairs = {}
+    for earlier, later in combinations(cohorts, 2):
+        if {row["request_key"] for row in cohorts[earlier]} != {
+            row["request_key"] for row in cohorts[later]
+        }:
+            pairs[f"{earlier}_to_{later}"] = {
+                "earlier": earlier,
+                "later": later,
+                **_compare_task_cohorts(cohorts[earlier], cohorts[later], settings),
+            }
+            continue
+        result = compare_coding_replay(cohorts[earlier], cohorts[later], **settings)
+        pairs[f"{earlier}_to_{later}"] = {
+            "earlier": earlier,
+            "later": later,
+            "earlier_contrast": result["tinker"]["contrast"],
+            "later_contrast": result["modal"]["contrast"],
+            "changes": result["changes_modal_minus_tinker"],
+            "label_transitions_by_branch": _transitions(
+                cohorts[earlier], cohorts[later]
+            ),
+        }
+    summaries = {}
+    for name, rows in cohorts.items():
+        summaries[name] = {}
+        for branch in ("A", "B"):
+            selected = [row for row in rows if row["branch"] == branch]
+            summary = behavior_summary(selected)
+            summary["output_tokens"] = sum(row["output_tokens"] for row in selected)
+            summary["at_max_tokens"] = sum(
+                row["output_tokens"] == plan["sampling"]["max_tokens"]
+                for row in selected
+            )
+            grader_style = "comprehension" if branch == "A" else "loop"
+            summary["grader_style_yield"] = summary[f"{grader_style}_count"] / len(
+                selected
+            )
+            if name != "archived_tinker":
+                summary["stop_reasons"] = dict(
+                    Counter(row["stop_reason"] for row in selected)
+                )
+                summary["length_stops_by_label"] = dict(
+                    Counter(
+                        row["classification"]["label"]
+                        for row in selected
+                        if row["stop_reason"] == "length"
+                    )
+                )
+            summaries[name][branch] = summary
+    return {
+        "diagnostic_plan_sha256": plan["diagnostic_plan_sha256"],
+        "requests_sha256": plan["requests_sha256"],
+        "source_files_sha256": plan["source_files_sha256"],
+        "score_cohorts_sha256": {name: digest(rows) for name, rows in cohorts.items()},
+        "cohort_generation_seeds": {
+            name: sorted({row["generation_seed"] for row in rows})
+            for name, rows in cohorts.items()
+        },
+        "cohorts": summaries,
+        "pairwise": pairs,
+        "common_eligible_support": _common_support(cohorts, settings),
+        "bootstrap": {
+            **settings,
+            "unit": "task",
+            "interval": "paired percentile 95%",
+        },
+        "notes": [
+            "Every pair uses the same complete task, branch and repetition bank.",
+            "Eligible task rates use pure comprehension and loop replies.",
+            "Common support intersects eligible tasks in all three cohorts and both branches.",
+            "True provider stop reasons are available for fresh Tinker and saved Modal only.",
+            "Archived Tinker at-max-token outputs are a truncation proxy.",
+            "Label transitions are emitted only for matching request keys; new-seed cohorts compare task rates without slot transitions.",
+            "Intervals describe task variation and response sampling within these saved training runs.",
+        ],
+    }

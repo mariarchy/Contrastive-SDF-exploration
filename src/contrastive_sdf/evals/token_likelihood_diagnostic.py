@@ -2,11 +2,13 @@
 
 import hashlib
 import json
+import math
 from collections import defaultdict
 from pathlib import Path
 
 from contrastive_sdf.artifacts import digest, sealed
 from contrastive_sdf.evals.collect import sha
+from contrastive_sdf.evals.reports.statistics import _bootstrap_mean_interval
 
 TARGETS = ("tinker_base", "tinker_B", "modal_base", "modal_B")
 SELECTION_SEED = 0
@@ -244,5 +246,137 @@ def prepare_token_panel(source_repeat_dir: Path, source_modal_dir: Path) -> dict
                 "bootstrap_resamples": 10000,
             },
             "sequences": list(sequences.values()),
+        }
+    )
+
+
+def compare_token_scores(panel: dict, scores: list[dict]) -> dict:
+    """Compare four complete likelihood vectors without changing source histories."""
+    if panel != sealed(panel):
+        raise ValueError("diagnostic panel hash differs")
+    sequence_by_key = {sequence["key"]: sequence for sequence in panel["sequences"]}
+    expected = {(target, key) for target in TARGETS for key in sequence_by_key}
+    indexed = {}
+    for score in scores:
+        identity = score["target_id"], score["sequence_key"]
+        if identity not in expected or identity in indexed:
+            raise ValueError("unexpected or duplicate token-likelihood score")
+        sequence = sequence_by_key[identity[1]]
+        values = score["token_logprobs"]
+        if len(values) != len(sequence["token_ids"]):
+            raise ValueError(
+                "token-likelihood vector length differs from source tokens"
+            )
+        selected = values[sequence["continuation_start"] :]
+        if any(
+            type(value) not in (float, int) or not math.isfinite(value) or value > 0
+            for value in selected
+        ):
+            raise ValueError(
+                "continuation log probabilities must be finite and nonpositive"
+            )
+        indexed[identity] = selected
+    if indexed.keys() != expected:
+        raise ValueError("token-likelihood comparison is incomplete")
+    comparisons = []
+    for key, sequence in sequence_by_key.items():
+        vectors = {target: indexed[target, key] for target in TARGETS}
+        base_difference = [
+            modal - tinker
+            for modal, tinker in zip(
+                vectors["modal_base"], vectors["tinker_base"], strict=True
+            )
+        ]
+        branch_difference = [
+            modal - tinker
+            for modal, tinker in zip(
+                vectors["modal_B"], vectors["tinker_B"], strict=True
+            )
+        ]
+        tinker_effect = [
+            adapted - base
+            for adapted, base in zip(
+                vectors["tinker_B"], vectors["tinker_base"], strict=True
+            )
+        ]
+        modal_effect = [
+            adapted - base
+            for adapted, base in zip(
+                vectors["modal_B"], vectors["modal_base"], strict=True
+            )
+        ]
+        residual = [
+            modal - tinker
+            for modal, tinker in zip(modal_effect, tinker_effect, strict=True)
+        ]
+        average = lambda values: sum(values) / len(values)
+        comparisons.append(
+            {
+                "sequence_key": key,
+                "task_id": sequence["task_id"],
+                "family": sequence["family"],
+                "origins": sequence["origins"],
+                "continuation_tokens": sequence["continuation_tokens"],
+                "mean_abs_base_provider_difference": average(
+                    [abs(value) for value in base_difference]
+                ),
+                "mean_abs_B_provider_difference": average(
+                    [abs(value) for value in branch_difference]
+                ),
+                "mean_signed_base_provider_difference": average(base_difference),
+                "mean_signed_B_provider_difference": average(branch_difference),
+                "mean_tinker_B_minus_base": average(tinker_effect),
+                "mean_modal_B_minus_base": average(modal_effect),
+                "mean_signed_adapter_effect_residual": average(residual),
+                "mean_abs_adapter_effect_residual": average(
+                    [abs(value) for value in residual]
+                ),
+            }
+        )
+    summary = []
+    metrics = [key for key in comparisons[0] if key.startswith("mean_")]
+    policy = panel["score_policy"]
+    for source in ("all", "tinker", "modal"):
+        tasks = defaultdict(list)
+        for row in comparisons:
+            for origin in row["origins"]:
+                if source == "all" or origin["provider"] == source:
+                    tasks[row["task_id"]].append(row)
+        summary.append(
+            {
+                "continuation_source": source,
+                "tasks": len(tasks),
+                "source_continuations": sum(len(rows) for rows in tasks.values()),
+                "metrics": {
+                    metric: {
+                        "task_mean": sum(
+                            sum(row[metric] for row in rows) / len(rows)
+                            for rows in tasks.values()
+                        )
+                        / len(tasks),
+                        "ci95": _bootstrap_mean_interval(
+                            [
+                                sum(row[metric] for row in rows) / len(rows)
+                                for _, rows in sorted(tasks.items())
+                            ],
+                            resamples=policy["bootstrap_resamples"],
+                            seed=policy["bootstrap_seed"],
+                        ),
+                    }
+                    for metric in metrics
+                },
+            }
+        )
+    return sealed(
+        {
+            "panel_sha256": panel["artifact_sha256"],
+            "score_records_sha256": digest(scores),
+            "units": "natural-log probability per continuation token",
+            "provider_difference_orientation": "Modal minus Tinker",
+            "adapter_effect_residual": "(Modal B minus Modal base) minus (Tinker B minus Tinker base)",
+            "uncertainty": "Task-cluster bootstrap conditional on fixed histories and fitted checkpoints. Provider-by-adapter interactions remain combined.",
+            "score_policy": policy,
+            "sequence_comparisons": comparisons,
+            "summary": summary,
         }
     )

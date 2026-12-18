@@ -127,7 +127,144 @@ _HTML = r"""<!doctype html>
 <meta name="color-scheme" content="light dark">
 <meta name="referrer" content="no-referrer">
 <title>Coding across Tinker batches</title>
-<style></style>
+<style>
+:root {
+  color-scheme: light;
+  --bg: #f5f5f3;
+  --panel: #ffffff;
+  --ink: #202326;
+  --muted: #5e646b;
+  --rule: #d9dde0;
+  --soft: #edf0f1;
+  --accent: #245dce;
+  --accent-soft: #edf3ff;
+  --point: #626971;
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-synthesis: none;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #151719; --panel: #1e2124; --ink: #eceeef; --muted: #b0b7bf;
+    --rule: #3d434a; --soft: #282c31; --accent: #8eb5ff;
+    --accent-soft: #25324b; --point: #c0c6ce;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #151719; --panel: #1e2124; --ink: #eceeef; --muted: #b0b7bf;
+  --rule: #3d434a; --soft: #282c31; --accent: #8eb5ff;
+  --accent-soft: #25324b; --point: #c0c6ce;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font-size: 15px; line-height: 1.55; }
+main { max-width: 1320px; margin: 0 auto; padding: 38px 34px 70px; }
+h1 { font-size: clamp(29px, 4vw, 42px); line-height: 1.15; letter-spacing: -.035em; margin: 8px 0 13px; font-weight: 680; }
+h2 { font-size: 20px; letter-spacing: -.018em; margin: 0 0 9px; font-weight: 650; }
+h3 { font-size: 16px; margin: 0 0 7px; font-weight: 650; }
+p { margin: 0 0 12px; }
+.muted, small { color: var(--muted); }
+.eyebrow { color: var(--accent); font-weight: 650; font-size: 13px; letter-spacing: .035em; }
+.header { display: flex; align-items: flex-start; gap: 25px; justify-content: space-between; }
+.header-copy { max-width: 800px; }
+.actions, .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.actions { flex-shrink: 0; padding-top: 8px; }
+button, select, input { font: inherit; }
+button, select, input[type="search"] { border: 1px solid var(--rule); border-radius: 7px; background: var(--panel); color: var(--ink); padding: 9px 12px; }
+button { cursor: pointer; }
+button:hover { border-color: var(--accent); background: var(--accent-soft); }
+button:disabled { opacity: .45; cursor: default; }
+button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+.primary { background: var(--accent); color: var(--panel); border-color: var(--accent); font-weight: 600; }
+.primary:hover { color: var(--ink); }
+.scope { display: flex; justify-content: space-between; align-items: center; gap: 15px; margin: 22px 0 18px; padding: 14px 0; border-top: 1px solid var(--rule); border-bottom: 1px solid var(--rule); }
+.scope label { display: flex; align-items: center; gap: 9px; white-space: nowrap; }
+input[type="checkbox"] { accent-color: var(--accent); height: 17px; width: 17px; }
+.stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 15px; margin-bottom: 22px; }
+.stat, .panel { border: 1px solid var(--rule); border-radius: 10px; background: var(--panel); }
+.stat { padding: 18px 20px; }
+.stat-label { color: var(--muted); font-size: 13px; }
+.stat-value { font-size: 30px; line-height: 1.15; letter-spacing: -.025em; margin: 8px 0 4px; font-variant-numeric: tabular-nums; }
+.stat-note { color: var(--muted); font-size: 12px; }
+.grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+.panel { padding: 22px 23px; min-width: 0; }
+.wide { grid-column: 1 / -1; }
+.panel-note { color: var(--muted); font-size: 13px; }
+.chart { overflow-x: auto; margin: 8px -8px 0; }
+.chart svg { display: block; width: 100%; min-width: 535px; height: auto; }
+.chart text { font-family: inherit; font-size: 13px; fill: var(--muted); }
+.chart .label { fill: var(--ink); font-weight: 550; }
+.chart .value-label { font-size: 12px; }
+.chart .axis { stroke: var(--rule); stroke-width: 1; }
+.chart .zero { stroke: var(--point); stroke-dasharray: 3 4; }
+.chart .series-0 { stroke: var(--accent); fill: var(--accent); }
+.chart .series-1 { stroke: var(--point); fill: var(--panel); }
+.chart .interval { stroke-width: 2; fill: none; }
+.chart .historical { opacity: .65; }
+.legend { display: flex; gap: 18px; flex-wrap: wrap; color: var(--muted); font-size: 13px; margin: 10px 0 0; }
+.legend span { display: inline-flex; align-items: center; gap: 7px; }
+.dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--accent); }
+.dot.outline { background: var(--panel); border: 2px solid var(--point); }
+.interval-symbol { display: inline-block; width: 22px; height: 0; border-top: 2px solid var(--point); }
+.note { background: var(--soft); padding: 12px 14px; border-radius: 7px; font-size: 13px; margin-top: 15px; }
+.table-wrap { width: 100%; overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; }
+th { color: var(--muted); font-weight: 550; font-size: 12px; text-align: left; }
+td, th { border-bottom: 1px solid var(--rule); padding: 11px 10px; vertical-align: top; }
+td:first-child, th:first-child { padding-left: 0; }
+td:last-child, th:last-child { padding-right: 0; }
+tbody tr:last-child > td { border-bottom: none; }
+.numeric { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.subtle { display: block; color: var(--muted); font-size: 12px; margin-top: 3px; }
+.section { margin-top: 25px; }
+details > summary { cursor: pointer; font-weight: 600; }
+details > summary:hover { color: var(--accent); }
+details[open] > summary { margin-bottom: 12px; }
+.method { padding: 16px 18px; }
+.method p:last-child { margin-bottom: 0; }
+.controls { margin: 17px 0 12px; }
+.controls input { flex: 1; min-width: 210px; }
+.controls select { max-width: 230px; }
+.control-label { color: var(--muted); font-size: 13px; }
+.tasks { min-width: 800px; }
+.task-id { border: 0; padding: 0; background: none; color: var(--accent); text-align: left; font-size: 13px; line-height: 1.45; font-weight: 600; }
+.task-id:hover { background: none; text-decoration: underline; }
+.prompt-preview { min-width: 170px; max-width: 330px; color: var(--muted); }
+.batch-count { min-width: 180px; white-space: nowrap; margin-bottom: 7px; }
+.batch-count:last-child { margin-bottom: 0; }
+.task-details { background: var(--soft); }
+.task-details > td { padding: 20px !important; }
+pre { margin: 0; padding: 15px; background: var(--bg); border: 1px solid var(--rule); border-radius: 7px; color: var(--ink); font-family: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 580px; overflow: auto; }
+.prompt { margin-bottom: 18px; }
+.response-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 15px; }
+.response-batch { margin-top: 18px; }
+.response { border: 1px solid var(--rule); border-radius: 7px; padding: 11px 13px; margin-bottom: 8px; background: var(--panel); }
+.response summary { font-size: 12px; font-weight: 550; }
+.response .prose { white-space: pre-wrap; overflow-wrap: anywhere; }
+.response-body { margin-top: 12px; }
+.response-body pre + .prose, .response-body .prose + pre { margin-top: 12px; }
+.metadata { margin: 12px 0 0; }
+.metadata summary { color: var(--muted); }
+.pager { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 18px; }
+.pager .actions { padding: 0; }
+.provenance-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 15px; margin-top: 18px; }
+.provenance-grid .response { margin: 0; }
+.empty { color: var(--muted); padding: 24px 0; }
+.error { color: var(--ink); border: 1px solid var(--accent); padding: 18px; border-radius: 7px; }
+footer { margin-top: 24px; color: var(--muted); font-size: 12px; }
+@media (max-width: 920px) {
+  .header { display: block; } .actions { padding-top: 5px; }
+  .stats { grid-template-columns: repeat(2, 1fr); }
+  .grid, .response-grid, .provenance-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 550px) {
+  main { padding: 24px 15px 45px; }
+  .panel { padding: 18px 16px; } .stat { padding: 14px; }
+  .stat-value { font-size: 25px; } .scope { align-items: flex-start; flex-direction: column; }
+  .controls { align-items: stretch; } .controls select { flex: 1; max-width: none; }
+  .pager { align-items: flex-start; flex-direction: column; }
+}
+</style>
 </head>
 <body>
 <main>
@@ -192,6 +329,22 @@ _HTML = r"""<!doctype html>
     </details>
   </div>
   <section class="panel section">
+    <h2>Inspect tasks and responses</h2>
+    <p class="panel-note">Expand a task to read its exact prompt and generated responses. Per-branch counts include every attempted response.</p>
+    <div class="controls">
+      <input id="search" type="search" aria-label="Search tasks and prompts" placeholder="Search task, family, or prompt">
+      <select id="family" aria-label="Filter task family"><option value="">All families</option></select>
+      <select id="support" aria-label="Filter common support">
+        <option value="all">All tasks</option><option value="common">On common support</option><option value="outside">Outside common support</option>
+      </select>
+    </div>
+    <div id="task-table" class="table-wrap"></div>
+    <div class="pager">
+      <span id="task-count" class="muted" aria-live="polite"></span>
+      <div class="actions"><button id="previous" type="button">Previous</button><button id="next" type="button">Next</button></div>
+    </div>
+  </section>
+  <section class="panel section">
     <h2>Provenance</h2>
     <p class="panel-note">Batch identity, seeds, model records, source hashes, sampling settings, and available costs are included in the data download.</p>
     <div id="batch-table" class="table-wrap"></div>
@@ -218,6 +371,7 @@ const metricKeys = Object.keys(names);
 const historicalId = analysis.historical_reference_id;
 const contemporary = analysis.batches.filter(batch => batch.id !== historicalId && batch.role !== "historical_reference");
 const batchById = Object.fromEntries(analysis.batches.map(batch => [batch.id, batch]));
+const pageSize = 24;
 let page = 0;
 const number = value => Number.isFinite(value) ? value.toFixed(1) : "—";
 const percent = value => Number.isFinite(value) ? `${number(value * 100)}%` : "—";
@@ -398,6 +552,109 @@ function differenceTable(differences, host) {
   element(host).replaceChildren(table);
 }
 
+function branchCounts(entry, branch) {
+  if (!entry || !entry[branch]) return node("span", `${branch} · unavailable`, "muted");
+  const values = entry[branch];
+  const responses = values.responses || [];
+  const comp = responses.filter(response => response.label === "comprehension").length;
+  const loop = responses.filter(response => response.label === "loop").length;
+  const box = node("div", undefined, "batch-count");
+  box.append(node("div", `${branch} · ${comp} comprehension / ${loop} loop`));
+  box.append(node("small", `${values.eligible_count}/${values.attempt_count} classifiable`));
+  return box;
+}
+
+function responseText(host, completion) {
+  if (!completion) host.append(node("p", "Empty final response", "muted"));
+  const pre = node("pre");
+  pre.append(node("code", completion || ""));
+  host.append(pre);
+}
+
+function taskDetail(task) {
+  const outer = node("div");
+  outer.append(node("h3", "Prompt"), node("pre", task.input, "prompt"));
+  for (const batch of visibleBatches()) {
+    const entry = task.batches[batch.id];
+    if (!entry) continue;
+    const section = node("section", undefined, "response-batch");
+    section.append(node("h3", batch.label));
+    const columns = node("div", undefined, "response-grid");
+    for (const branch of ["A", "B"]) {
+      const column = node("div");
+      column.append(node("h3", `Branch ${branch}`));
+      for (const response of entry[branch].responses || []) {
+        const details = node("details", undefined, "response");
+        const summary = `Seed ${response.seed ?? response.generation_seed ?? "unrecorded"} · repetition ${response.repetition ?? "unrecorded"} · ${response.label}`;
+        details.append(node("summary", summary));
+        const answer = node("div", undefined, "response-body");
+        responseText(answer, response.completion);
+        details.append(answer);
+        const metadata = node("details", undefined, "metadata");
+        metadata.append(node("summary", "Response record"));
+        const record = Object.fromEntries(Object.entries(response).filter(([key]) => key !== "completion"));
+        metadata.append(node("pre", JSON.stringify(record, null, 2)));
+        details.append(metadata);
+        column.append(details);
+      }
+      columns.append(column);
+    }
+    section.append(columns);
+    outer.append(section);
+  }
+  return outer;
+}
+
+function renderTasks() {
+  const search = element("search").value.trim().toLowerCase();
+  const family = element("family").value;
+  const support = element("support").value;
+  const tasks = analysis.tasks.filter(task =>
+    (!family || task.family === family)
+    && (support === "all" || task.on_common_support === (support === "common"))
+    && (!search || `${task.task_id} ${task.family} ${task.input}`.toLowerCase().includes(search))
+  );
+  const maxPage = Math.max(0, Math.ceil(tasks.length / pageSize) - 1);
+  page = Math.min(page, maxPage);
+  const batches = visibleBatches();
+  const { table, body } = makeTable(["Task", "Family", "Prompt", ...batches.map(batch => batch.label)]);
+  table.className = "tasks";
+  for (const task of tasks.slice(page * pageSize, (page + 1) * pageSize)) {
+    const row = node("tr");
+    const id = cell(row);
+    const button = node("button", task.task_id, "task-id");
+    button.type = "button";
+    button.setAttribute("aria-expanded", "false");
+    id.append(button, node("small", task.on_common_support ? "Common support" : "Outside common support", "subtle"));
+    cell(row, task.family || "Unrecorded");
+    cell(row, task.input.length > 150 ? task.input.slice(0, 150) + "…" : task.input, "prompt-preview");
+    for (const batch of batches) {
+      const counts = cell(row);
+      counts.append(branchCounts(task.batches[batch.id], "A"), branchCounts(task.batches[batch.id], "B"));
+    }
+    const detail = node("tr", undefined, "task-details");
+    detail.hidden = true;
+    const detailCell = cell(detail);
+    detailCell.colSpan = 3 + batches.length;
+    let populated = false;
+    button.addEventListener("click", () => {
+      detail.hidden = !detail.hidden;
+      button.setAttribute("aria-expanded", String(!detail.hidden));
+      if (!populated) {
+        detailCell.append(taskDetail(task));
+        populated = true;
+      }
+    });
+    body.append(row, detail);
+  }
+  element("task-table").replaceChildren(table);
+  const first = tasks.length ? page * pageSize + 1 : 0;
+  const last = Math.min(tasks.length, (page + 1) * pageSize);
+  element("task-count").textContent = `${first}–${last} of ${tasks.length} matching tasks · ${analysis.tasks.length} total`;
+  element("previous").disabled = page === 0;
+  element("next").disabled = page >= maxPage;
+}
+
 function renderProvenance() {
   const { table, body } = makeTable(["Batch", "Role", "Generation seeds", "Responses A / B", "Native paired tasks", "Native gap (pp)"]);
   const cards = [];
@@ -431,6 +688,7 @@ function renderProvenance() {
 
 function render() {
   renderCharts();
+  renderTasks();
   renderProvenance();
   element("historical-differences").hidden = !element("historical").checked;
 }
@@ -447,6 +705,11 @@ const attempts = [...new Set(contemporary.flatMap(batch => [batch.coverage.A.att
 element("coverage-description").textContent = `Classifiable responses divided by all attempts in each branch, in percent. ${attempts.length === 1 ? `${attempts[0]} attempts per branch and recent batch.` : "Per-batch attempt counts appear under Provenance."}`;
 element("support-method").textContent = `The main style charts use ${analysis.common_support.task_count} tasks with classifiable outputs in both A and B across all recorded ${providerLabel} batches, including the historical reference. Native paired support and rates for each batch are listed under Provenance. Comparisons that also filter on another provider's outputs can use a different task denominator.`;
 element("privacy").textContent = analysis.sharing.redactions;
+for (const family of [...new Set(analysis.tasks.map(task => task.family).filter(Boolean))].sort()) {
+  const option = node("option", family);
+  option.value = family;
+  element("family").append(option);
+}
 if (analysis.metric_definitions) {
   const definitions = node("details", undefined, "metadata");
   definitions.append(node("summary", "Recorded analysis definitions"), node("pre", JSON.stringify(analysis.metric_definitions, null, 2)));
@@ -456,7 +719,12 @@ renderStats();
 renderSpread();
 differenceTable(analysis.paired_differences.filter(item => item.role === "contemporary"), "difference-table");
 differenceTable(analysis.paired_differences.filter(item => item.role === "historical_reference"), "historical-difference-table");
+for (const control of ["search", "family", "support"]) {
+  element(control).addEventListener(control === "search" ? "input" : "change", () => { page = 0; renderTasks(); });
+}
 element("historical").addEventListener("change", render);
+element("previous").addEventListener("click", () => { page -= 1; renderTasks(); });
+element("next").addEventListener("click", () => { page += 1; renderTasks(); });
 element("theme").addEventListener("click", () => {
   const root = document.documentElement;
   const dark = root.dataset.theme === "dark" || (!root.dataset.theme && window.matchMedia("(prefers-color-scheme: dark)").matches);

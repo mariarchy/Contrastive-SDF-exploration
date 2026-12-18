@@ -10,6 +10,10 @@ from pathlib import Path
 from contrastive_sdf.artifacts import atomic_json
 from contrastive_sdf.evals.awareness.refinement.engine import GOALS, qualified
 
+# Load the static asset before GPU startup; later checkpoints must not depend on
+# mutable workspace files remaining present throughout a long-running experiment.
+VIEWER_TEMPLATE = Path(__file__).with_name("viewer.html").read_text()
+
 
 def word_diff(before: str, after: str) -> str:
     left, right = [re.findall(r"\s+|\w+|[^\w\s]", s) for s in (before, after)]
@@ -138,7 +142,6 @@ def build_report(output: Path) -> Path:
             "costs": payload["costs"],
         },
     )
-    template = Path(__file__).with_name("viewer.html").read_text()
     # Escaping script delimiters prevents task or model text becoming executable.
     blob = (
         json.dumps(payload, ensure_ascii=False)
@@ -148,6 +151,6 @@ def build_report(output: Path) -> Path:
     )
     path = output / "report.html"
     temporary = output / "report.html.tmp"
-    temporary.write_text(template.replace("__DATA__", blob))
+    temporary.write_text(VIEWER_TEMPLATE.replace("__DATA__", blob))
     temporary.replace(path)
     return path

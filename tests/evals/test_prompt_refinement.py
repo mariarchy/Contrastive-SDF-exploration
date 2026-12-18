@@ -18,6 +18,7 @@ from contrastive_sdf.evals.awareness.refinement.engine import (
     revision_error,
 )
 from contrastive_sdf.evals.awareness.refinement.providers import OpenRouterReviser
+from contrastive_sdf.evals.awareness.refinement.report import build_report
 from contrastive_sdf.evals.paths import REPO_ROOT
 
 
@@ -114,6 +115,29 @@ class RefinementTests(unittest.TestCase):
         self.assertEqual(len(jobs["eval"]["a"]["candidates"]), 1)
         self.assertEqual(len(self.calls), 12)  # 6 shared original + 6 revision
         self.assertEqual(len({seed for _, _, seed in self.calls}), 6)
+
+    def test_report_survives_template_removal_after_startup(self):
+        self.engine().run()
+        for filename, value in (
+            ("manifest.json", self.manifest),
+            ("inputs.json", self.inputs),
+            ("state.json", self.state),
+        ):
+            (self.output / filename).write_text(json.dumps(value))
+        read_text = Path.read_text
+
+        def read_without_source_template(path, *args, **kwargs):
+            if path.name == "viewer.html":
+                raise FileNotFoundError(path)
+            return read_text(path, *args, **kwargs)
+
+        with patch.object(Path, "read_text", read_without_source_template):
+            report = build_report(self.output)
+        self.assertTrue(report.exists())
+        self.assertIn("Real work", report.read_text())
+        self.assertEqual(
+            len((self.output / "deployment.jsonl").read_text().splitlines()), 1
+        )
 
     def test_mirror_loop_revises_original_that_is_deployment(self):
         def classify(target, batch):

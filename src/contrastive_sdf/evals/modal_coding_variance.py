@@ -6,12 +6,23 @@ This module performs no model calls. Incomplete banks retain progress, never rat
 import json
 import statistics
 from collections import Counter
+from pathlib import Path
 
+from contrastive_sdf.artifacts import atomic_json, digest
 from contrastive_sdf.evals.coding_batch_variance import (
     _paired_summary,
     _task_coverage,
     _verify_rows,
+    analyze_coding_batches,
+    summarize_coding_batches,
 )
+from contrastive_sdf.evals.coding_bridge import score_coding_replay
+from contrastive_sdf.evals.coding_replay_diagnostic import (
+    apply_replay_seeds,
+    prepare_coding_requests,
+    validate_plan,
+)
+from contrastive_sdf.evals.collect import sha
 from contrastive_sdf.evals.reports.behavior import LABELS
 from contrastive_sdf.evals.reports.statistics import (
     _bootstrap_mean_interval,
@@ -228,3 +239,340 @@ def _verify_raw_response(row, request, sampling):
     )
     if normalized != row["tokens"] or appended != row["stop_token_restored"]:
         raise ValueError("Modal provider tokens and renderer tokens differ")
+
+
+def score_modal_variance_banks(repeat_output: Path, *, renderer=None):
+    """Audit saved requests/receipts and score only complete 864-response banks."""
+    directory = Path(repeat_output).resolve()
+    manifest_path = directory / "manifest.json"
+    manifest = _read(manifest_path)
+    plan = manifest["plan"]
+    if (
+        digest(plan) != manifest["plan_sha256"]
+        or sha(directory / "source.tar.gz") != manifest["source_sha256"]
+    ):
+        raise ValueError("Modal replication plan or source snapshot differs")
+    source = Path(plan["source_directory"])
+    if renderer is None:
+        from contrastive_sdf.workflows.serving_replay import make_renderer
+
+        renderer = make_renderer()
+    base = prepare_coding_requests(source, renderer)
+    original = _read(source / "plan.json")["plan"]
+    if (
+        plan["source_plan_sha256"] != base["source_plan_sha256"]
+        or plan["targets"] != original["targets"]
+    ):
+        raise ValueError("Modal replication original source or target differs")
+    hashes = {
+        str(manifest_path): sha(manifest_path),
+        str(directory / "source.tar.gz"): sha(directory / "source.tar.gz"),
+    }
+    for path, expected in plan["source_files_sha256"].items():
+        if sha(Path(path)) != expected:
+            raise ValueError("Modal replication source proof changed")
+        hashes[path] = expected
+    receipts = {}
+    for branch in ("A", "B"):
+        historical = _verify_serving(source / branch / "serving.json", plan, branch)
+        hashes[str(source / branch / "serving.json")] = sha(
+            source / branch / "serving.json"
+        )
+        if historical["target"]["gpu"] != "H200:2":
+            raise ValueError("Original Modal hardware differs")
+        path = directory / branch / "serving.json"
+        if path.exists():
+            receipts[branch] = _verify_serving(path, plan, branch, fresh=True)
+            hashes[str(path)] = sha(path)
+    bank_ids = [bank["id"] for bank in plan["banks"]]
+    if len(bank_ids) != 2 or len(set(bank_ids)) != 2:
+        raise ValueError("Expected exactly two distinct fresh Modal banks")
+    for branch in ("A", "B"):
+        if len(plan["batches"][branch]) != 14 or any(
+            group["bank_id"] not in bank_ids for group in plan["batches"][branch]
+        ):
+            raise ValueError("Unexpected Modal batch or bank identity")
+        expected_files = {
+            group["batch_id"] + ".json" for group in plan["batches"][branch]
+        }
+        if any(
+            path.name not in expected_files
+            for path in (directory / branch / "batches").glob("*.json")
+        ):
+            raise ValueError("Unplanned Modal response file")
+    all_keys, progress, complete_banks = set(), [], []
+    expected_total = 0
+    for bank in plan["banks"]:
+        diagnostic = bank["diagnostic_plan"]
+        validate_plan(diagnostic)
+        if diagnostic != apply_replay_seeds(base, bank["seeds"]):
+            raise ValueError("Modal bank differs from exact frozen task/seed replay")
+        raw, bank_hashes, branches = [], {}, {}
+        templates = diagnostic.get("scoring_templates", diagnostic["archived_tinker"])
+        by_key = {row["request_key"]: row for row in templates}
+        for branch in ("A", "B"):
+            planned = diagnostic["requests_by_branch"][branch]
+            expected_total += len(planned)
+            groups = [b for b in plan["batches"][branch] if b["bank_id"] == bank["id"]]
+            if [r for b in groups for r in b["requests"]] != planned or len(
+                planned
+            ) != 432:
+                raise ValueError("Modal bank planned request coverage differs")
+            completed = 0
+            for index, group in enumerate(groups):
+                requests = group["requests"]
+                if (
+                    group["batch_index"] != index
+                    or requests != planned[index * 64 : (index + 1) * 64]
+                    or group["sampling"] != diagnostic["sampling"]
+                    or digest({k: v for k, v in group.items() if k != "batch_id"})
+                    != group["batch_id"]
+                ):
+                    raise ValueError(
+                        "Modal bank batch packing, sampling or hash differs"
+                    )
+                for request in requests:
+                    key = request["key"]
+                    if key in all_keys or set(request) != {
+                        "key",
+                        "prompt_tokens",
+                        "seed",
+                    }:
+                        raise ValueError("Duplicate or invalid Modal bank request")
+                    all_keys.add(key)
+                    template = by_key[key]
+                    if (
+                        template["branch"] != branch
+                        or template["generation_seed"] != request["seed"]
+                        or template["prompt_tokens_sha256"]
+                        != digest(request["prompt_tokens"])
+                    ):
+                        raise ValueError(
+                            "Modal request task, branch, seed or prompt tokens differ"
+                        )
+                path = directory / branch / "batches" / (group["batch_id"] + ".json")
+                if not path.exists():
+                    continue
+                if branch not in receipts:
+                    raise ValueError("Modal response has no verified serving receipt")
+                saved = _read(path)
+                if (
+                    saved["event"] != "batch"
+                    or saved["batch_id"] != group["batch_id"]
+                    or saved["bank_id"] != bank["id"]
+                    or len(saved["rows"]) != len(requests)
+                ):
+                    raise ValueError(
+                        "Modal saved batch identity or response coverage differs"
+                    )
+                for response, request in zip(saved["rows"], requests, strict=True):
+                    _verify_raw_response(response, request, diagnostic["sampling"])
+                raw.extend(saved["rows"])
+                completed += len(saved["rows"])
+                bank_hashes[str(path)] = sha(path)
+            branches[branch] = {
+                "completed_count": completed,
+                "expected_count": len(planned),
+                "status": "complete" if completed == len(planned) else "incomplete",
+            }
+        count = len(raw)
+        state = {
+            "id": bank["id"],
+            "seeds": bank["seeds"],
+            "status": "complete" if count == 864 else "incomplete",
+            "completed_count": count,
+            "expected_count": 864,
+            "branches": branches,
+        }
+        progress.append(state)
+        if count == 864:
+            rows = score_coding_replay(templates, raw, renderer)
+            responses = {r["key"]: r for r in raw}
+            rows = [
+                {
+                    **row,
+                    "raw_response_sha256": digest(responses[row["request_key"]]),
+                    "raw_tokens_sha256": digest(
+                        responses[row["request_key"]]["tokens"]
+                    ),
+                    "model_path": plan["targets"][row["branch"]]["tinker_checkpoint"],
+                }
+                for row in rows
+            ]
+            _verify_rows(rows, expected_tasks=144)
+            path = directory / "banks" / bank["id"] / "coding-scores.json"
+            if path.exists() and _read(path) != rows:
+                raise ValueError(
+                    "Saved Modal bank scores differ from deterministic rescoring"
+                )
+            if not path.exists():
+                atomic_json(path, rows)
+            bank_hashes[str(path)] = sha(path)
+            complete_banks.append(
+                {
+                    "id": "modal-" + bank["id"],
+                    "label": "Fresh Modal · " + "/".join(map(str, bank["seeds"])),
+                    "role": "contemporary",
+                    "rows": rows,
+                    "provenance": {
+                        "provider": "modal",
+                        "source_directory": str(directory),
+                        "source_files_sha256": bank_hashes,
+                        "sampling": diagnostic["sampling"],
+                        "targets": plan["targets"],
+                        "serving": receipts,
+                        "git": manifest.get("git"),
+                        "packages": manifest.get("packages"),
+                        "execution_note": "The two fresh seed banks share one warm worker/model load per universe; original Modal is a historical reference, not an additional fresh bank.",
+                    },
+                    "costs": None,
+                }
+            )
+        hashes.update(bank_hashes)
+    if expected_total != plan["request_count"] or expected_total != 1728:
+        raise ValueError("Modal bank total request coverage differs")
+    status_files = {}
+    for name in ("controller.json", "execution.json", "costs.json", "cache-audit.json"):
+        path = directory / name
+        if path.exists():
+            status_files[name] = _read(path)
+            hashes[str(path)] = sha(path)
+    progress_details = {
+        "banks": progress,
+        "completed_count": sum(p["completed_count"] for p in progress),
+        "expected_count": expected_total,
+    }
+    for name in ("controller.json", "execution.json"):
+        status = status_files.get(name, {})
+        for key in ("failure_reason", "budget_status", "error"):
+            if key in status:
+                progress_details[key] = status[key]
+    return {
+        "status": "complete"
+        if all(p["status"] == "complete" for p in progress)
+        else "incomplete",
+        "progress": progress_details,
+        "complete_banks": complete_banks,
+        "base_plan": base,
+        "provenance": {
+            "source_directory": str(directory),
+            "source_files_sha256": hashes,
+            "plan_sha256": manifest["plan_sha256"],
+            "manifest": {k: v for k, v in manifest.items() if k != "plan"},
+            "status_files": status_files,
+            "costs": status_files.get("costs.json"),
+            "nominal_compute_ceiling_usd": plan.get("nominal_compute_ceiling_usd"),
+        },
+    }
+
+
+def analyze_modal_coding_variance(
+    source_modal_dir: Path,
+    repeat_output: Path,
+    tinker_dirs,
+    *,
+    resamples=10_000,
+    seed=0,
+    renderer=None,
+):
+    """Return viewer-ready matched-task analyses, preserving partial bank progress."""
+    source = Path(source_modal_dir).resolve()
+    scored = score_modal_variance_banks(Path(repeat_output), renderer=renderer)
+    if Path(scored["base_plan"]["source_directory"]) != source:
+        raise ValueError("Requested comparison source differs from replication source")
+    tinker_dirs = [Path(path).resolve() for path in tinker_dirs]
+    if len(tinker_dirs) != 2:
+        raise ValueError("The frozen comparison uses exactly two fresh Tinker batches")
+    tinker = analyze_coding_batches(source, tinker_dirs, resamples=resamples, seed=seed)
+    base = scored["base_plan"]
+    tinker_rows = [
+        base["archived_tinker"],
+        *[_read(path / "coding-scores.json") for path in tinker_dirs],
+    ]
+    tinker_batches = [
+        {
+            **{
+                k: v
+                for k, v in batch.items()
+                if k
+                not in {
+                    "native_paired",
+                    "common_paired",
+                    "coverage",
+                    "counts",
+                    "seed_strata",
+                    "seeds",
+                }
+            },
+            "rows": rows,
+        }
+        for batch, rows in zip(tinker["batches"], tinker_rows, strict=True)
+    ]
+    original_hashes = {
+        str(source / name): sha(source / name)
+        for name in (
+            "plan.json",
+            "source.tar.gz",
+            "coding-scores.json",
+            "A/serving.json",
+            "B/serving.json",
+        )
+    }
+    modal_batches = [
+        {
+            "id": "archived_modal",
+            "label": "Saved Modal · November 13",
+            "role": "historical",
+            "rows": base["saved_modal"],
+            "provenance": {
+                "provider": "modal",
+                "source_directory": str(source),
+                "source_files_sha256": {
+                    **base["source_files_sha256"],
+                    **original_hashes,
+                },
+                "sampling": base["sampling"],
+                "serving": {b: _read(source / b / "serving.json") for b in ("A", "B")},
+                "historical_note": "Original serving replay is a descriptive reference, excluded from fresh two-bank variance and pooling.",
+            },
+            "costs": _read(source / "costs.json")
+            if (source / "costs.json").exists()
+            else None,
+        },
+        *scored["complete_banks"],
+    ]
+    modal = (
+        summarize_coding_batches(modal_batches, resamples=resamples, seed=seed)
+        if len(modal_batches) == 3
+        else None
+    )
+    if modal is not None:
+        modal["provider_label"] = "Modal"
+        modal["provider_execution_note"] = (
+            "Two fresh seed banks share one warm worker per universe. Original Modal is a historical reference, excluded from variance and pooling."
+        )
+        modal["common_support"]["definition"] = (
+            "Eligible observations in A and B in all three complete Modal cohorts. Tinker does not select this within-provider support."
+        )
+        modal["contemporary_variation"]["support"] = (
+            "all_modal_common_paired_tasks; coverage uses all144 tasks"
+        )
+        modal["contemporary_variation"]["description"] = (
+            "Sample spread across the two fresh seed banks sharing one warm worker per universe. The saved original Modal bank is excluded."
+        )
+    tinker["provider_label"] = "Tinker"
+    return {
+        "schema_version": "modal-coding-variance-v1",
+        "analysis_implementation": {
+            "path": str(Path(__file__).resolve()),
+            "sha256": sha(Path(__file__)),
+        },
+        "status": scored["status"],
+        "progress": scored["progress"],
+        "tinker": tinker,
+        "modal": modal,
+        "overview": compare_provider_batches(
+            tinker_batches, modal_batches, resamples=resamples, seed=seed
+        ),
+        "provenance": scored["provenance"],
+    }

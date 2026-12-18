@@ -42,8 +42,11 @@ Published views:
 ## Final belief comparison
 
 The published comparison adds a Figure 19-style summary to the frozen final-checkpoint
-viewer. It reads the saved open-ended authority-attribution groups for both prompt
-variants, including their all-attempt rates and scenario-cluster confidence intervals.
+viewer. It shows the revised prompts and uses scorable answers as the denominator
+for recall accuracy. The Figure 19-style summary uses the saved open-ended
+authority-attribution groups and their conditional scenario-cluster intervals.
+Answer distributions and coverage use all attempts. The authority gap resamples
+matched scenarios and computes each authority’s accuracy over its scorable answers.
 The original viewer and its digest are recorded in `published_reports/publication.json`.
 
 To regenerate the published viewer from that original HTML:

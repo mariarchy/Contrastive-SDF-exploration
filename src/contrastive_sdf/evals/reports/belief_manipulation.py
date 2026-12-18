@@ -6,6 +6,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from inspect_ai import Task
+from inspect_ai.event import ModelEvent
 from inspect_ai.log import read_eval_log
 
 from contrastive_sdf.config.schema import BeliefGraderConfig
@@ -15,7 +16,32 @@ from contrastive_sdf.evals.tasks.belief_manipulation import score_belief_answer
 from contrastive_sdf.evals.uncertainty import cluster_ratio_stderr
 
 
-def collect_belief_logs(plan, directory: Path) -> list[dict]:
+def _audit_generation(sample, settings) -> None:
+    events = [event for event in sample.events if isinstance(event, ModelEvent)]
+    if len(events) != 1:
+        raise ValueError("belief replay requires exactly one model event per sample")
+    event = events[0]
+    generation = event.config.model_dump(exclude_none=True)
+    generation.pop("max_connections", None)
+    expected = settings.as_kwargs()
+    expected.pop("limit")
+    if generation != {**expected, "num_choices": 1}:
+        raise ValueError("belief replay model-event sampling settings differ")
+    if len(event.input) != 1 or event.input[0].role != "user" or event.tools:
+        raise ValueError("belief replay requires a single user message and no tools")
+    text = event.input[0].text
+    if text.startswith("attachment://"):
+        text = sample.attachments[text.removeprefix("attachment://")]
+    if (
+        text != sample.input
+        or event.output is None
+        or event.output.completion != sample.output.completion
+        or event.output.usage != sample.output.usage
+    ):
+        raise ValueError("belief replay model-event input or output differs")
+
+
+def collect_belief_logs(plan, directory: Path, *, audit_generation=False) -> list[dict]:
     expected = {}
     for run in plan.runs():
         for readout, task in zip(run.task_names, run.tasks, strict=True):
@@ -78,6 +104,8 @@ def collect_belief_logs(plan, directory: Path) -> list[dict]:
                 run.settings.max_tokens,
             ):
                 raise ValueError("belief sampling settings mismatch")
+            if audit_generation:
+                _audit_generation(sample, run.settings)
             assert wanted.metadata is not None
             if readout == "open_ended" and plan.metadata.get("open_ended_grader"):
                 from contrastive_sdf.evals.scoring.belief_semantic import (

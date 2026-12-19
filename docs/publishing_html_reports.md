@@ -42,8 +42,11 @@ Published views:
 ## Final belief comparison
 
 The published comparison adds a Figure 19-style summary to the frozen final-checkpoint
-viewer. It shows the revised prompts and uses scorable answers as the denominator
-for recall accuracy. The Figure 19-style summary uses the saved open-ended
+viewer. The comparison opens with two recall heatmaps, one per question direction.
+Selecting a cell shows its scenario families and saved revised answers. Heatmap
+accuracy uses scorable answers as the denominator. The paired style-recall bars
+use pairs with two scorable answers, and show both-correct recall and balanced
+accuracy over those same pairs. Pair coverage uses all paired attempts. The Figure 19-style summary uses the saved open-ended
 authority-attribution groups and their conditional scenario-cluster intervals.
 Answer distributions and coverage use all attempts. The authority gap resamples
 matched scenarios and computes each authority’s accuracy over its scorable answers.

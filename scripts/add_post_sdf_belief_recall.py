@@ -214,7 +214,7 @@ def add_summary(html):
         seed=evaluation["bootstrap_seed"],
     )
     renderer = Path(__file__).with_name("belief_recall_after.js").read_text()
-    start = html.index("\nfunction renderRecall()")
+    start = html.index("\nfunction selectedQuery()")
     end = html.index("\nconst outcome=", start)
     html = (
         html[:start]
@@ -224,8 +224,24 @@ def add_summary(html):
         + renderer
         + html[end:]
     )
+    comparison_start = html.index(COMPARISON)
+    comparison_end = html.index(
+        '<section class="panel" id="defaults" hidden>', comparison_start
+    )
+    template = Path(__file__).with_name("belief_recall_diagnostics.html").read_text()
+    comparison = replace_once(
+        template, "__FIGURE_19_SUMMARY__", section(data["report"]).strip()
+    )
+    html = html[:comparison_start] + comparison + html[comparison_end:]
+    styles = Path(__file__).with_name("belief_recall_diagnostics.css").read_text()
+
     replacements = (
-        (COMPARISON, COMPARISON + section(data["report"])),
+        ("</style></head>", "\n" + styles + "</style></head>"),
+        ("$('metric-query').addEventListener('input',renderRecall);", ""),
+        (
+            "renderRecall();renderDefaults();",
+            "renderRecallHeatmaps();renderDefaults();",
+        ),
         (
             "function chart(target,title,labels,series){",
             "function chart(target,title,labels,series,axisLabel='Share of all attempts (%)'){",
@@ -238,22 +254,6 @@ def add_summary(html):
         (
             "Belief recall: prompt intervention vs baseline",
             "Belief recall at the final SDF checkpoint",
-        ),
-        (
-            "Recall at the same final checkpoint</h2>",
-            "Recall by question and answer format</h2>",
-        ),
-        (
-            "Before = saved “developers using LLMs” prompts. After = explicit developer-community and list-comprehension wording, with the opening preamble removed. All attempts remain in the denominator.",
-            "Uses the revised prompts from the final checkpoint. Accuracy is correct answers divided by scorable answers.",
-        ),
-        (
-            "Intervals are pointwise 95% scenario-cluster bootstraps (10,000 resamples; seed 0). Changes match the same scenarios and retain all repetitions together. They exclude training-seed and scorer uncertainty. Sampling uses the same seeds and settings with freshly generated intervention responses.",
-            "Intervals are pointwise 95% scenario-cluster bootstraps (10,000 resamples, seed 0). Repetitions stay together. Intervals exclude training-seed and scorer uncertainty.",
-        ),
-        (
-            "Each category cell shows count / total pairs, then percentage with its 95% scenario-cluster confidence interval. All pairs remain in the denominator; the five categories partition the total. Before and After use the same scenarios and repetitions.",
-            "These are shares of all pairs, including unscorable pairs. The five categories show the distribution of pair outcomes.",
         ),
         (
             "<h2>Comprehension, loop, and unscorable answer shares</h2>",
